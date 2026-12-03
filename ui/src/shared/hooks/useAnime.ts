@@ -5,18 +5,16 @@
 
 import { useState, useEffect } from 'react';
 import {
-  getTrendingAnime,
   getPopularAnime,
   getSeasonalAnime,
   getMediaById,
   getHeroAnimes,
-  getUpcomingAnime,
   getAnimeByGenre,
   filterSeasonDuplicates,
   type AniListMedia,
 } from '@/shared/lib/anilist';
 import {
-  findAnimeSlug,
+  findAnimeMatch,
   getAnimeDetails,
   getSeasons,
   getEpisodes,
@@ -33,6 +31,8 @@ interface UseAnimeListResult {
 interface UseAnimeDetailsResult {
   anime: AniListMedia | null;
   providerSlug: string | null;
+  /** Temporada provável quando a entry do provider agrupa temporadas */
+  providerSeason?: number;
   providerDetails: {
     ageRating?: string;
     nextAir?: { date: string; time: string; isNewSeason: boolean };
@@ -51,33 +51,6 @@ interface UseEpisodesResult {
   episodes: Episode[];
   loading: boolean;
   error: string | null;
-}
-
-// Hook para animes em tendência
-export function useTrendingAnime(limit: number = 10): UseAnimeListResult {
-  const [animes, setAnimes] = useState<AniListMedia[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let ignore = false;
-    const load = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        const data = await getTrendingAnime(1, limit * 2);
-        if (!ignore) setAnimes(filterSeasonDuplicates(data).slice(0, limit));
-      } catch (err) {
-        if (!ignore) setError('Erro ao carregar tendências');
-      } finally {
-        if (!ignore) setLoading(false);
-      }
-    };
-    load();
-    return () => { ignore = true; };
-  }, [limit]);
-
-  return { animes, loading, error };
 }
 
 // Hook para animes populares
@@ -142,6 +115,7 @@ export function useSeasonalAnime(
 export function useAnimeDetails(id: number | null): UseAnimeDetailsResult {
   const [anime, setAnime] = useState<AniListMedia | null>(null);
   const [providerSlug, setProviderSlug] = useState<string | null>(null);
+  const [providerSeason, setProviderSeason] = useState<number | undefined>(undefined);
   const [providerDetails, setProviderDetails] = useState<UseAnimeDetailsResult['providerDetails']>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -150,6 +124,7 @@ export function useAnimeDetails(id: number | null): UseAnimeDetailsResult {
     if (!id) {
       setAnime(null);
       setProviderSlug(null);
+      setProviderSeason(undefined);
       setProviderDetails(null);
       setLoading(false);
       setError(null);
@@ -162,6 +137,7 @@ export function useAnimeDetails(id: number | null): UseAnimeDetailsResult {
         setLoading(true);
         setError(null);
         setProviderSlug(null);
+        setProviderSeason(undefined);
         setProviderDetails(null);
 
         // 1. Fetch AniList metadata
@@ -174,8 +150,8 @@ export function useAnimeDetails(id: number | null): UseAnimeDetailsResult {
           return;
         }
 
-        // 2. Find the correct slug by matching title
-        const slug = await findAnimeSlug(
+        // 2. Find the provider entry + probable season by matching titles
+        const match = await findAnimeMatch(
           media.title.romaji,
           media.title.english,
           media.seasonYear,
@@ -184,11 +160,12 @@ export function useAnimeDetails(id: number | null): UseAnimeDetailsResult {
         );
 
         if (ignore) return;
-        setProviderSlug(slug);
+        setProviderSlug(match?.id ?? null);
+        setProviderSeason(match?.season);
 
         // 3. Fetch details for PT-BR synopsis and extra data
-        if (slug) {
-          const details = await getAnimeDetails(slug);
+        if (match?.id) {
+          const details = await getAnimeDetails(match.id);
           if (details && !ignore) {
             setAnime((prev) => prev ? {
               ...prev,
@@ -210,7 +187,7 @@ export function useAnimeDetails(id: number | null): UseAnimeDetailsResult {
     return () => { ignore = true; };
   }, [id]);
 
-  return { anime, providerSlug, providerDetails, loading, error };
+  return { anime, providerSlug, providerSeason, providerDetails, loading, error };
 }
 
 // Hook para temporadas - recebe o slug já resolvido do provider
@@ -331,33 +308,6 @@ export function useHeroAnimes(limit: number = 5): UseAnimeListResult {
         if (!ignore) setAnimes(filterSeasonDuplicates(data).slice(0, limit));
       } catch (err) {
         if (!ignore) setError('Erro ao carregar hero');
-      } finally {
-        if (!ignore) setLoading(false);
-      }
-    };
-    load();
-    return () => { ignore = true; };
-  }, [limit]);
-
-  return { animes, loading, error };
-}
-
-// Hook para animes que vão lançar (Novidades)
-export function useUpcomingAnime(limit: number = 10): UseAnimeListResult {
-  const [animes, setAnimes] = useState<AniListMedia[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let ignore = false;
-    const load = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        const data = await getUpcomingAnime(1, limit * 2);
-        if (!ignore) setAnimes(filterSeasonDuplicates(data).slice(0, limit));
-      } catch (err) {
-        if (!ignore) setError('Erro ao carregar novidades');
       } finally {
         if (!ignore) setLoading(false);
       }

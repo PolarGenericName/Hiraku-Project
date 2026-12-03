@@ -4,15 +4,16 @@
  * do carregamento da próxima página (diagnóstico do layout shift).
  *
  * Uso: node tools/shot-slide.mjs   (vite dev em :3000)
- * Saída: <repo>/../opencode/shots/*.png (ou SHOTS_DIR)
+ * Saída: %TEMP%/opencode/shots/*.png (ou SHOTS_DIR)
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = process.env.SHOTS_DIR || 'C:/Users/USER/AppData/Local/Temp/opencode/shots';
+const OUT = process.env.SHOTS_DIR || path.join(os.tmpdir(), 'opencode', 'shots');
 const BASE = 'http://localhost:3000';
 const MANGA_ID = 'bWFuZ2Evb25lLXBpZWNl'; // manga/one-piece (Mugiwaras)
 
@@ -57,18 +58,6 @@ function shot(name) {
             title: 'Blue Lock',
             lastReadChapter: 120,
             totalChapters: 300,
-            completed: false,
-            categories: [],
-            addedAt: Date.now(),
-            updatedAt: Date.now(),
-          },
-          {
-            key: 'keiyoushi-pt-manganyx:cG9zdGVy',
-            sourceId: 'keiyoushi-pt-manganyx',
-            mangaId: 'cG9zdGVy',
-            title: 'Ao Ashi',
-            lastReadChapter: 0,
-            totalChapters: 85,
             completed: false,
             categories: [],
             addedAt: Date.now(),

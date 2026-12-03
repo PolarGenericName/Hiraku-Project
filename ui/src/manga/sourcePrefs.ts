@@ -81,10 +81,6 @@ export function getPinnedSources(): string[] {
   return loadArray(PINNED_KEY);
 }
 
-export function isSourcePinned(id: string): boolean {
-  return getPinnedSources().includes(id);
-}
-
 export function toggleSourcePin(id: string): void {
   const pinned = getPinnedSources();
   const next = pinned.includes(id) ? pinned.filter((p) => p !== id) : [...pinned, id];

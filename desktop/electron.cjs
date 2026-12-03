@@ -16,7 +16,6 @@ const SERVER_PORT = 3001;
 let mainWindow;
 let rpc = null;
 let rpcReady = false;
-let serverProcess = null;
 let discordReconnectTimer = null;
 let discordStopped = false;
 
@@ -352,6 +351,79 @@ ipcMain.handle('window-close', (event) => {
 ipcMain.handle('window-is-maximized', (event) => {
   if (!isTrustedSender(event)) return false;
   return mainWindow?.isMaximized() ?? false;
+});
+
+// ── IPC: Janela de verificação (CAPTCHA/Cloudflare, fluxo da WebView do Mihon)
+// Alguns sites exigem uma verificação humana antes de liberar o conteúdo. O
+// app abre uma janela real na página; quando ela é fechada, os cookies da
+// origem (inclusive HttpOnly) são devolvidos ao chamador, que os reenvia nas
+// próximas requisições via proxy local.
+const VERIFY_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const VERIFY_TIMEOUT_MS = 5 * 60 * 1000;
+let verifySession = null;
+
+function openVerifyWindow(url) {
+  return new Promise((resolve) => {
+    const win = new BrowserWindow({
+      width: 1024,
+      height: 768,
+      minWidth: 640,
+      minHeight: 480,
+      autoHideMenuBar: true,
+      backgroundColor: '#000000',
+      icon: path.join(__dirname, '..', 'assets', 'logo.png'),
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      },
+    });
+    // Mesmo User-Agent do proxy: os cookies de verificação são validados
+    // contra o UA de quem os reenvia.
+    win.webContents.setUserAgent(VERIFY_UA);
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // A janela existe só para resolver o desafio — navegação só em https
+    win.webContents.on('will-navigate', (e, navUrl) => {
+      if (!/^https:\/\//i.test(navUrl)) e.preventDefault();
+    });
+    const timer = setTimeout(() => {
+      if (!win.isDestroyed()) win.close();
+    }, VERIFY_TIMEOUT_MS);
+    win.once('closed', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    win.loadURL(url);
+  });
+}
+
+ipcMain.handle('verify-open', async (event, url) => {
+  if (!isTrustedSender(event)) return null;
+  if (typeof url !== 'string' || url.length > 4096) return null;
+  let target;
+  try {
+    target = new URL(url);
+  } catch {
+    return null;
+  }
+  if (target.protocol !== 'https:' || target.username || target.password) return null;
+  if (target.port && target.port !== '443') return null;
+  try {
+    // Uma janela por vez: chamadas concorrentes esperam a mesma sessão e
+    // cada uma colhe os cookies da própria origem depois do fechamento.
+    if (!verifySession) {
+      verifySession = openVerifyWindow(target.toString()).finally(() => {
+        verifySession = null;
+      });
+    }
+    await verifySession;
+    const cookies = await session.defaultSession.cookies.get({ url: target.toString() });
+    return { cookies: cookies.map((cookie) => ({ name: cookie.name, value: cookie.value })) };
+  } catch (err) {
+    console.error('[Verify] falha ao abrir janela:', err.message);
+    return null;
+  }
 });
 
 // ── IPC: Backup ──────────────────────────────────────────────────────────────

@@ -4,13 +4,13 @@
  *
  * Cobre HipercooL e Hipertoon (+18):
  * - listas/busca via /api/trpc/search.query (sort popular/recent/relevance)
- * - detalhes via auth.me,series.bySlugWithGenres
- * - capítulos via auth.me,series.chapters (paginado, 20 por chamada)
- * - páginas via auth.me,series.bySlug,reader.chapterPages
+ * - detalhes via series.bySlugWithGenres
+ * - capítulos via series.chapters
+ * - páginas via reader.chapterPages
  *
- * O gate do site responde 401 ou elementos "error" no batch: como no
- * original (interceptor + WebView), fazemos um GET na home para popular o
- * cookie e repetimos a chamada uma vez.
+ * O gate do site responde 401 ou um corpo "error": como no original
+ * (interceptor + WebView), fazemos um GET na home para popular o cookie e
+ * repetimos a chamada uma vez.
  */
 
 import type {
@@ -36,8 +36,6 @@ export interface HiperConfig {
 }
 
 const LIMIT = 30;
-const CHAPTER_PAGE_SIZE = 20;
-const MAX_CHAPTER_PAGES = 100;
 const MAX_RATING = 'pornographic';
 
 interface RawManga {
@@ -71,7 +69,7 @@ function isObject(value: Json | undefined): value is { [key: string]: Json } {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** element.result.data.json de um elemento do batch tRPC. */
+/** element.result.data.json de um elemento do tRPC (corpo único ou lista). */
 function batchData(element: Json | undefined): Json | undefined {
   if (!isObject(element)) return undefined;
   const result = element.result;
@@ -167,7 +165,7 @@ export class HiperSource implements MangaSource {
     return parsed as Json[];
   }
 
-  /** GET do batch tRPC com retry único em 401 (warm-up de cookie). */
+  /** GET de um procedimento tRPC com retry único em 401 (warm-up de cookie). */
   private async fetchBatch(url: string): Promise<Json[]> {
     try {
       return await this.request(url);
@@ -180,10 +178,11 @@ export class HiperSource implements MangaSource {
     }
   }
 
+  /** URL de um procedimento tRPC único (input superjson `{json: ...}`). */
   private trpcUrl(procedure: string, input: unknown): string {
     return (
       `${this.baseUrl}/api/trpc/${procedure}` +
-      `?batch=1&input=${encodeURIComponent(JSON.stringify(input))}`
+      `?input=${encodeURIComponent(JSON.stringify({ json: input }))}`
     );
   }
 
@@ -203,35 +202,12 @@ export class HiperSource implements MangaSource {
 
   private async searchList(page: number, query: string, sort: string): Promise<MangasPage> {
     const input = {
-      '0': {
-        json: {
-          q: query,
-          sort,
-          filters: {
-            genres: null,
-            type: null,
-            status: null,
-            contentRating: null,
-            author: null,
-            artist: null,
-            year: null,
-          },
-          limit: LIMIT,
-          offset: (page - 1) * LIMIT,
-          maxRating: MAX_RATING,
-        },
-        meta: {
-          values: {
-            'filters.genres': ['undefined'],
-            'filters.type': ['undefined'],
-            'filters.status': ['undefined'],
-            'filters.contentRating': ['undefined'],
-            'filters.author': ['undefined'],
-            'filters.artist': ['undefined'],
-            'filters.year': ['undefined'],
-          },
-        },
-      },
+      q: query,
+      sort,
+      filters: {},
+      limit: LIMIT,
+      offset: (page - 1) * LIMIT,
+      maxRating: MAX_RATING,
     };
 
     const elements = await this.fetchBatch(this.trpcUrl('search.query', input));
@@ -258,13 +234,7 @@ export class HiperSource implements MangaSource {
     const [slug, seriesIdText] = decodeId(id).split('#');
     if (!slug) return null;
 
-    const input = {
-      '0': { json: null, meta: { values: ['undefined'] } },
-      '1': { json: { slug } },
-    };
-    const elements = await this.fetchBatch(
-      this.trpcUrl('auth.me,series.bySlugWithGenres', input),
-    );
+    const elements = await this.fetchBatch(this.trpcUrl('series.bySlugWithGenres', { slug }));
     const json = batchData(elements[elements.length - 1]);
     if (!isObject(json)) return null;
     const raw = json as unknown as RawManga;
@@ -295,46 +265,26 @@ export class HiperSource implements MangaSource {
     const seriesId = Number(seriesIdText);
     if (!slug || !Number.isFinite(seriesId)) return [];
 
+    const elements = await this.fetchBatch(this.trpcUrl('series.chapters', { seriesId }));
+    const json = batchData(elements[elements.length - 1]);
+    if (!Array.isArray(json)) return [];
+
     const chapters: Chapter[] = [];
     const seen = new Set<number>();
-
-    for (let page = 1; page <= MAX_CHAPTER_PAGES; page++) {
-      const input = {
-        '0': { json: { values: ['undefined'] } },
-        '1': {
-          json: {
-            seriesId,
-            chapterId: null,
-            sort: 'best',
-            page,
-            limit: CHAPTER_PAGE_SIZE,
-          },
-          meta: { values: { chapterId: ['undefined'] } },
-        },
-        '2': { json: { seriesId } },
-      };
-      const elements = await this.fetchBatch(this.trpcUrl('auth.me,series.chapters', input));
-      const json = batchData(elements[elements.length - 1]);
-      if (!Array.isArray(json)) break;
-
-      let added = 0;
-      for (const entry of json) {
-        if (!isObject(entry)) continue;
-        const raw = entry as unknown as RawChapter;
-        if (typeof raw.id !== 'number' || typeof raw.number !== 'number') continue;
-        if (seen.has(raw.id)) continue;
-        seen.add(raw.id);
-        added++;
-        chapters.push({
-          id: encodeId(`${slug}|${raw.number}|${raw.id}`),
-          mangaId,
-          number: raw.number,
-          title: buildChapterName(raw.number, raw.title),
-          uploadedAt: raw.createdAt ? Date.parse(raw.createdAt) || undefined : undefined,
-          language: 'pt-br',
-        });
-      }
-      if (json.length < CHAPTER_PAGE_SIZE || added === 0) break;
+    for (const entry of json) {
+      if (!isObject(entry)) continue;
+      const raw = entry as unknown as RawChapter;
+      if (typeof raw.id !== 'number' || typeof raw.number !== 'number') continue;
+      if (seen.has(raw.id)) continue;
+      seen.add(raw.id);
+      chapters.push({
+        id: encodeId(`${slug}|${raw.number}|${raw.id}`),
+        mangaId,
+        number: raw.number,
+        title: buildChapterName(raw.number, raw.title),
+        uploadedAt: raw.createdAt ? Date.parse(raw.createdAt) || undefined : undefined,
+        language: 'pt-br',
+      });
     }
 
     return chapters;
@@ -349,18 +299,11 @@ export class HiperSource implements MangaSource {
     if (!slug || !Number.isFinite(chapterNumber)) return [];
 
     const input = {
-      '0': { json: null, meta: { values: ['undefined'] } },
-      '1': { json: { slug } },
-      '2': {
-        json: {
-          seriesSlug: slug,
-          chapterNumber,
-          chapterId: Number(chapterIdText),
-        },
-      },
-      '3': { json: { position: 'footer_bottom' } },
+      seriesSlug: slug,
+      chapterNumber,
+      chapterId: Number(chapterIdText),
     };
-    const url = this.trpcUrl('auth.me,series.bySlug,reader.chapterPages', input);
+    const url = this.trpcUrl('reader.chapterPages', input);
 
     let elements = await this.fetchBatch(url);
     if (elements.some((element) => isObject(element) && 'error' in element)) {

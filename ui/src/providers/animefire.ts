@@ -24,6 +24,36 @@ async function apiGet<T>(path: string): Promise<T> {
   return response.json();
 }
 
+/**
+ * Cache do payload completo de um anime (detalhes + temporadas + episódios).
+ * O payload é pesado (milhares de episódios) e os 4 métodos do provider
+ * leem do mesmo endpoint — sem cache a página de detalhes baixava 4x.
+ */
+const animeCache = new Map<string, { at: number; payload: any }>();
+const ANIME_CACHE_TTL = 5 * 60 * 1000;
+const ANIME_CACHE_MAX = 40;
+
+async function getAnimePayload(id: string): Promise<any> {
+  const hit = animeCache.get(id);
+  if (hit && Date.now() - hit.at < ANIME_CACHE_TTL) return hit.payload;
+  const json = await apiGet<any>(`/anime/${id}`);
+  if (animeCache.size >= ANIME_CACHE_MAX) {
+    const oldest = animeCache.keys().next().value;
+    if (oldest !== undefined) animeCache.delete(oldest);
+  }
+  animeCache.set(id, { at: Date.now(), payload: json });
+  return json;
+}
+
+function toYear(iso: unknown): number | undefined {
+  return typeof iso === 'string' && iso.length >= 4 ? parseInt(iso.substring(0, 4), 10) : undefined;
+}
+
+/** BR → US → title (a API usa `US`, não `EN`) */
+function pickTitle(titles: any, fallback?: string): string {
+  return titles?.BR || titles?.US || titles?.EN || fallback || '';
+}
+
 export class AnimeFireProvider implements AnimeProvider {
   id = 'animefire';
   name = 'AnimeFire';
@@ -36,10 +66,17 @@ export class AnimeFireProvider implements AnimeProvider {
 
       const results: AnimeResult[] = items.map((item: any) => ({
         id: item.id,
-        title: item.titles?.BR || item.titles?.EN || item.title || '',
+        title: pickTitle(item.titles, item.title),
+        titleAlternative: item.titles?.US || item.titles?.EN,
+        titleJp: item.titles?.JP,
         thumbnail: item.poster_src,
+        thumbnailSrcset: item.poster_srcset,
         type: 'TV',
-        year: item.published_at ? parseInt(item.published_at.substring(0, 4)) : undefined,
+        year: toYear(item.published_at),
+        audio: item.audio,
+        status: item.status,
+        lastEpisodeAt: item.last_episode_at,
+        mostLiked: item.most_liked,
       }));
 
       return results;
@@ -51,7 +88,7 @@ export class AnimeFireProvider implements AnimeProvider {
 
   async getAnimeDetails(id: string): Promise<AnimeDetails | null> {
     try {
-      const json = await apiGet<any>(`/anime/${id}`);
+      const json = await getAnimePayload(id);
       const data = json.data;
       if (!data?.hero) return null;
 
@@ -62,19 +99,44 @@ export class AnimeFireProvider implements AnimeProvider {
 
       return {
         id,
-        title: hero.titles?.BR || hero.titles?.EN || '',
+        title: pickTitle(hero.titles),
         titlePtBr: hero.titles?.BR,
         titleJp: hero.titles?.JP,
+        titleAlternative: hero.titles?.US || hero.titles?.EN,
         description: hero.synopsis,
         thumbnail: hero.poster_src,
+        thumbnailSrcset: hero.poster_srcset,
         bannerImage: hero.backdrop_src,
         score: hero.score,
         status: hero.status,
         type: data.format || 'TV',
         genres,
-        year: hero.published_at ? parseInt(hero.published_at.substring(0, 4)) : undefined,
+        year: toYear(hero.published_at),
         totalEpisodes: data.episodes?.length,
         ageRating: hero.age_rating ? String(hero.age_rating) : undefined,
+        runtime: hero.runtime ? Number(hero.runtime) : undefined,
+        firstEpisode: hero.first_episode?.id
+          ? {
+              id: hero.first_episode.id,
+              season: hero.first_episode.season ?? 1,
+              number: hero.first_episode.number ?? 1,
+            }
+          : undefined,
+        relations: Array.isArray(data.relations)
+          ? data.relations.map((group: any) => ({
+              title: group.title || '',
+              sub: group.sub,
+              items: (group.items || []).map((item: any) => ({
+                id: item.id,
+                title: pickTitle(item.titles, item.title),
+                titleJp: item.titles?.JP,
+                thumbnail: item.poster_src,
+                audio: item.audio,
+                status: item.status,
+                year: toYear(item.published_at),
+              })),
+            }))
+          : undefined,
         nextAir: hero.next_air ? {
           date: hero.next_air.date,
           time: hero.next_air.time,
@@ -89,7 +151,7 @@ export class AnimeFireProvider implements AnimeProvider {
 
   async getSeasons(id: string): Promise<Season[]> {
     try {
-      const json = await apiGet<any>(`/anime/${id}`);
+      const json = await getAnimePayload(id);
       const data = json.data;
       if (!data?.seasons) return [{ number: 1, name: 'Temporada 1', episodeCount: 0 }];
 
@@ -116,7 +178,7 @@ export class AnimeFireProvider implements AnimeProvider {
 
   async getEpisodes(id: string, seasonNumber?: number): Promise<Episode[]> {
     try {
-      const json = await apiGet<any>(`/anime/${id}`);
+      const json = await getAnimePayload(id);
       const data = json.data;
       if (!data?.episodes) return [];
 
@@ -134,7 +196,10 @@ export class AnimeFireProvider implements AnimeProvider {
         episodes = episodes.filter((ep) => ep.season === seasonNumber);
       }
 
-      episodes.sort((a, b) => parseFloat(a.number) - parseFloat(b.number));
+      // Ordem estável: temporada e depois número (aceita "10.5" e afins)
+      episodes.sort(
+        (a, b) => (a.season ?? 1) - (b.season ?? 1) || parseFloat(a.number) - parseFloat(b.number),
+      );
 
       return episodes;
     } catch (error) {
@@ -145,12 +210,12 @@ export class AnimeFireProvider implements AnimeProvider {
 
   async getRecommendations(id: string): Promise<Recommendation[]> {
     try {
-      const json = await apiGet<any>(`/anime/${id}`);
+      const json = await getAnimePayload(id);
       const items = json.data?.recommendations?.items || [];
 
       const recs: Recommendation[] = items.map((item: any) => ({
         id: item.id,
-        title: item.titles?.BR || item.titles?.EN || item.title || '',
+        title: pickTitle(item.titles, item.title),
         thumbnail: item.poster_src,
         audio: item.audio,
         status: item.status,

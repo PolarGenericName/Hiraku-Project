@@ -14,12 +14,12 @@ const PROGRESS_ENABLED_KEY = 'hiraku-progress-enabled';
 const AUTO_UPDATE_KEY = 'hiraku-auto-update';
 const REMEMBER_MODE_KEY = 'hiraku-remember-mode';
 
-/** Padrão: ligada. */
+/** Padrão: desligada (nada sai para o Discord sem o usuário ligar). */
 export function getDiscordPresence(): boolean {
   try {
-    return localStorage.getItem(DISCORD_PRESENCE_KEY) !== '0';
+    return localStorage.getItem(DISCORD_PRESENCE_KEY) === '1';
   } catch {
-    return true;
+    return false;
   }
 }
 

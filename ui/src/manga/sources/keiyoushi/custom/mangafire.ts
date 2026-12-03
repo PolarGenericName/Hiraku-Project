@@ -159,6 +159,13 @@ interface MangaDetailsDto extends MangaDto {
   artists?: EntityDto[];
   genres?: EntityDto[];
   themes?: EntityDto[];
+  demographics?: EntityDto[];
+  year?: number;
+  rating?: number;
+  ratingCount?: number;
+  altTitles?: string[];
+  /** objeto de links do site — pode vir `[]` quando o título não tem nenhum */
+  links?: Record<string, string> | unknown[];
 }
 
 interface ChapterDto {
@@ -245,11 +252,10 @@ function parseList(payload: ApiResponse<MangaDto>): MangasPage {
 
 /** Port de ChapterDto.toSChapter — número e título do capítulo. */
 function toChapter(chapter: ChapterDto, mangaId: string): Chapter {
-  const raw = String(chapter.number);
   const number = Number.isFinite(chapter.number) ? chapter.number : 0;
-  const short = raw.endsWith('.0') ? raw.slice(0, -2) : raw;
+  const short = String(chapter.number).replace(/\.0$/, '');
   const name = chapter.name?.trim();
-  const title = name ? (/\d/.test(name) ? name : `Ch. ${short} - ${name}`) : `Ch. ${short}`;
+  const title = name ? `Ch. ${short} - ${name}` : `Ch. ${short}`;
   return {
     id: encodeId(String(chapter.id)),
     mangaId,
@@ -338,12 +344,22 @@ export function createMangaFireSource(): MangaSource {
       const genres = [
         ...(data.type ? [data.type.charAt(0).toUpperCase() + data.type.slice(1)] : []),
         ...(data.genres ?? []).map((genre) => genre.title),
+        ...(data.demographics ?? []).map((demographic) => demographic.title),
         ...(data.themes ?? []).map((theme) => theme.title),
       ];
 
+      const info: string[] = [];
+      if (data.year) info.push(`Ano: ${data.year}`);
+      if (data.rating && (data.ratingCount ?? 0) > 0) {
+        info.push(`Nota: ${data.rating.toFixed(1)} (${data.ratingCount} votos)`);
+      }
+      if (data.altTitles?.length) info.push(`Títulos alternativos: ${data.altTitles.join(', ')}`);
+      const synopsis = htmlToText(data.synopsisHtml);
+      const description = [synopsis, info.join('\n')].filter(Boolean).join('\n\n');
+
       return {
         ...toSummary(data),
-        description: htmlToText(data.synopsisHtml),
+        description: description || undefined,
         authors: (data.authors ?? []).map((author) => author.title),
         artists: (data.artists ?? []).map((artist) => artist.title),
         genres,

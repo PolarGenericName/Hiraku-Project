@@ -1,7 +1,16 @@
 import { useEffect, useState, useRef } from 'react';
 import { useLocation, useSearch } from 'wouter';
-import { searchAniList, anilistToAnimeResult, filterSeasonDuplicates, getTrendingAnime, getPopularAnime, getUpcomingAnime, getSeasonalAnime } from '@/shared/lib/anilist';
-import { batchCheckAvailability } from '@/providers';
+import {
+  searchAniList,
+  anilistToAnimeResult,
+  filterSeasonDuplicates,
+  getTrendingAnime,
+  getPopularAnime,
+  getUpcomingAnime,
+  getSeasonalAnime,
+  type AniListMedia,
+} from '@/shared/lib/anilist';
+import { batchCheckAvailability, searchAnime, normalizeTitle, titleScore } from '@/providers';
 import { Loader2, X, SlidersHorizontal, Bookmark } from 'lucide-react';
 import LoadingAnimation from '@/shared/components/LoadingAnimation';
 import { useAccount } from '@/contexts/AccountContext';
@@ -157,7 +166,15 @@ export default function Search() {
         setHasSearched(true);
         const data = await searchAniList(query.trim() || undefined, filters);
         if (requestId !== searchRequestIdRef.current) return;
-        const filtered = filterSeasonDuplicates(data);
+        // Busca exibida sem remover formatos/sequels: o usuário pediu esses títulos
+        let filtered = data;
+
+        // Query fora do índice do AniList (ex.: título PT-BR): ponte via provedor
+        if (filtered.length === 0 && query.trim()) {
+          const bridged = await searchViaProviderBridge(query.trim(), filters);
+          if (requestId !== searchRequestIdRef.current) return;
+          filtered = bridged;
+        }
 
         // Check availability on the streaming provider before showing results
         if (filtered.length > 0) {
@@ -388,6 +405,63 @@ export default function Search() {
       </div>
     </div>
   );
+}
+
+/**
+ * Ponte para queries fora do índice do AniList (ex.: título PT-BR):
+ * procura no provedor e resolve o id de volta pelo título JP/US do entry.
+ */
+async function searchViaProviderBridge(
+  query: string,
+  filters?: SearchFilters
+): Promise<AniListMedia[]> {
+  try {
+    const candidates = (await searchAnime(query)).slice(0, 3);
+    const matches = await Promise.all(
+      candidates.map(async (cand) => {
+        const lookup = cand.titleJp || cand.titleAlternative;
+        if (!lookup) return null;
+        const media = await searchAniList(lookup, filters);
+        const candTitles = [cand.titleJp, cand.title, cand.titleAlternative]
+          .filter((t): t is string => !!t)
+          .map((t) => normalizeTitle(t))
+          .filter(Boolean);
+
+        let best: AniListMedia | null = null;
+        let bestScore = 0;
+        for (const m of media) {
+          const mediaTitles = [m.title?.romaji, m.title?.english]
+            .filter((t): t is string => !!t)
+            .map((t) => normalizeTitle(t))
+            .filter(Boolean);
+          let score = 0;
+          for (const ct of candTitles) {
+            for (const mt of mediaTitles) {
+              score = Math.max(score, titleScore(ct, mt));
+            }
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            best = m;
+          }
+        }
+        return bestScore >= 0.6 ? best : null;
+      })
+    );
+
+    const seen = new Set<number>();
+    const resolved: AniListMedia[] = [];
+    for (const m of matches) {
+      if (m && !seen.has(m.id)) {
+        seen.add(m.id);
+        resolved.push(m);
+      }
+    }
+    return resolved;
+  } catch (err) {
+    console.error('Provider bridge error:', err);
+    return [];
+  }
 }
 
 function FilterSelect({

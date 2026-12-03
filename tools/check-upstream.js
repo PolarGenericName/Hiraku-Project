@@ -23,6 +23,7 @@
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import https from 'node:https';
 import { fileURLToPath } from 'node:url';
@@ -31,9 +32,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, '..');
 const UPSTREAM =
   process.env.KEIYOUSHI_SRC ||
-  'C:/Users/USER/AppData/Local/Temp/opencode/keiyoushi-src';
-const TMP =
-  process.env.HIRAKU_TMP || 'C:/Users/USER/AppData/Local/Temp/opencode';
+  path.join(os.tmpdir(), 'opencode', 'keiyoushi-src');
+const TMP = process.env.HIRAKU_TMP || path.join(os.tmpdir(), 'opencode');
 const INDEX_CACHE = path.join(TMP, 'keiyoushi-index.json');
 const INDEX_URL = 'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json';
 const PT_PREFIX = 'eu.kanade.tachiyomi.extension.pt.';

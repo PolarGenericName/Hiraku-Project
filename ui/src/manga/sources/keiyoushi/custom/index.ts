@@ -8,6 +8,7 @@
 
 import type { MangaSource } from '../../../types';
 import { createMangaFireSource } from './mangafire';
+import { createToonLivreSource } from './toonlivre';
 import { createManGeekSource } from './mangeek';
 import { createManhastroSource } from './manhastro';
 
@@ -38,21 +39,35 @@ export const KEIYOUSHI_CUSTOM_ENTRIES: KeiyoushiCustomEntry[] = [
     name: 'MangaFire',
     baseUrl: 'https://mangafire.to',
     pkg: 'mangafire',
-    version: '1.6.38',
+    version: '1.6.41',
     nsfw: true, // ContentWarning.MIXED → +18 (regra do Mihon)
     icon: 'https://cdn.jsdelivr.net/gh/keiyoushi/extensions-source@main/src/all/mangafire/res/mipmap-xhdpi/ic_launcher.png',
     extraHosts: [
       'mfcdn.nl', // capas (static.mfcdn.nl)
+      'mfcdn2.xyz', // páginas do leitor (*.mfcdn2.xyz)
       'mfcdn3.xyz', // páginas do leitor (*.mfcdn3.xyz)
     ],
     create: createMangaFireSource,
+  },
+  {
+    id: 'keiyoushi-pt-mangalivre',
+    name: 'ToonLivre',
+    baseUrl: 'https://toonlivre.net',
+    pkg: 'mangalivre',
+    version: '1.6.91',
+    nsfw: false,
+    icon: 'https://cdn.jsdelivr.net/gh/keiyoushi/extensions-source@main/src/pt/mangalivre/res/mipmap-xhdpi/ic_launcher.png',
+    extraHosts: [
+      'cdn.toonlivre.net', // capas e páginas do leitor
+    ],
+    create: createToonLivreSource,
   },
   {
     id: 'keiyoushi-pt-manhastro',
     name: 'Manhastro',
     baseUrl: 'https://manhastro.net',
     pkg: 'manhastro',
-    version: '1.6.1',
+    version: '1.6.2',
     nsfw: true, // ContentWarning.NSFW
     icon: 'https://cdn.jsdelivr.net/gh/keiyoushi/extensions-source@main/src/pt/manhastro/res/mipmap-xhdpi/ic_launcher.png',
     extraHosts: [

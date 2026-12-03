@@ -235,6 +235,13 @@ function base64ToBytes(value: string): Uint8Array {
   return bytes;
 }
 
+/** String hex (salt do protector) → bytes. */
+function hexToBytes(value: string): Uint8Array {
+  const bytes = new Uint8Array(value.length >> 1);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(value.slice(i * 2, i * 2 + 2), 16);
+  return bytes;
+}
+
 /**
  * PortalYaoi (redesign 2026, plugin lbl-shield): URL de imagem em
  * data-content-node = base64 invertido, XOR com chave que o site ROTACIONA
@@ -270,10 +277,11 @@ function extractContentNodeKey(doc: Document): string | null {
 
 /** Descriptografa chapter_data do WP Manga Protector (AES-256-CBC + KDF MD5). */
 async function decryptChapterData(encryptedJson: string, password: string): Promise<string[]> {
-  const data = JSON.parse(encryptedJson) as { salt?: string; ciphertext?: string };
-  if (!data.salt || !data.ciphertext) throw new ExtError('Capítulo protegido com formato desconhecido.', 'parsing');
+  // formato do site: {"ct": "<base64>", "s": "<hex>"} (ChapterProtectorData)
+  const data = JSON.parse(encryptedJson) as { s?: string; ct?: string };
+  if (!data.s || !data.ct) throw new ExtError('Capítulo protegido com formato desconhecido.', 'parsing');
 
-  const salt = base64ToBytes(data.salt);
+  const salt = hexToBytes(data.s);
   const passwordBytes = utf8Bytes(password);
   const keyAndIvParts: Uint8Array[] = [];
   let previous = new Uint8Array(0);
@@ -289,9 +297,11 @@ async function decryptChapterData(encryptedJson: string, password: string): Prom
   const plain = await crypto.subtle.decrypt(
     { name: 'AES-CBC', iv: keyAndIv.slice(32, 48) },
     key,
-    base64ToBytes(data.ciphertext),
+    base64ToBytes(data.ct),
   );
-  const raw = JSON.parse(new TextDecoder().decode(plain));
+  let raw: unknown = JSON.parse(new TextDecoder().decode(plain));
+  // o plaintext pode vir como string com o JSON de dentro
+  if (typeof raw === 'string') raw = JSON.parse(raw);
   if (!Array.isArray(raw)) throw new ExtError('Capítulo protegido com formato desconhecido.', 'parsing');
   return raw.map((url) => String(url));
 }
@@ -462,8 +472,8 @@ const ONGOING_WORDS = [
   'ongoing', 'on going', 'updating', 'em lançamento', 'em lancamento', 'em andamento', 'ativo',
   'lançando', 'lancando', 'em curso', 'em exibição', 'em exibicao', 'publicandose', 'publicándose',
 ];
-const HIATUS_WORDS = ['on hold', 'hiatus', 'pausado', 'em espera'];
-const CANCELLED_WORDS = ['canceled', 'cancelled', 'cancelado', 'cancelada'];
+const HIATUS_WORDS = ['on hold', 'hiatus', 'hiato', 'pausado', 'em espera'];
+const CANCELLED_WORDS = ['canceled', 'cancelled', 'cancelado', 'cancelada', 'dropado', 'dropada'];
 
 export function toStatus(text: string): MangaStatus {
   const lower = text.toLowerCase();
@@ -760,7 +770,7 @@ export abstract class MadaraBaseSource implements MangaSource {
     const altEl = selectFirst(doc, cfg.altNameSelector);
     if (altEl) {
       const alt = ownText(altEl);
-      if (alt && !/updating|atualizando/i.test(alt)) {
+      if (alt && alt !== title && !/updating|atualizando/i.test(alt)) {
         description = description ? `${description}\n\nNomes alternativos: ${alt}` : `Nomes alternativos: ${alt}`;
       }
     }
@@ -900,7 +910,10 @@ export abstract class MadaraBaseSource implements MangaSource {
 
     for (const el of queryJsoup(doc, cfg.chapterListSelector)) {
       const link = selectFirst(el, 'a');
-      const href = link ? absUrl(link.getAttribute('href'), base) : null;
+      const rawHref = (link?.getAttribute('href') ?? '').trim();
+      // Capítulos premium bloqueados linkam para "#" — resolveria para a URL do mangá
+      if (rawHref.startsWith('#') || rawHref.startsWith('javascript:')) continue;
+      const href = link ? absUrl(rawHref, base) : null;
       if (!href) continue;
       const slug = new URL(href).pathname.replace(/\/+$/, '').split('/').pop();
       if (!slug) continue;
@@ -1037,6 +1050,10 @@ export abstract class MadaraBaseSource implements MangaSource {
       }
       pages.push({ index: pages.length, imageUrl: extImage(url) });
     }
+    // Aviso do WP Manga para visitantes em capítulos que exigem conta
+    if (!pages.length && selectFirst(doc, '.content-blocked.login-required')) {
+      throw new ExtError('Este capítulo exige uma conta no site para ser lido.', 'blocked');
+    }
     return pages;
   }
 
@@ -1056,8 +1073,7 @@ export abstract class MadaraBaseSource implements MangaSource {
   private async fetchGenreRoutes(): Promise<Map<string, string>> {
     if (this.genreRoutes) return this.genreRoutes;
     const routes = new Map<string, string>();
-    try {
-      const html = await extGet(`${this.baseUrl}/${this.cfg.mangaSubString}/`);
+    const collect = (html: string) => {
       const doc = new DOMParser().parseFromString(html, 'text/html');
       for (const el of queryJsoup(doc, 'div.genres a')) {
         const href = el.getAttribute('href');
@@ -1072,6 +1088,11 @@ export abstract class MadaraBaseSource implements MangaSource {
         const name = (el.textContent || '').trim();
         if (name) routes.set(normalizeGenre(name), path);
       }
+    };
+    try {
+      collect(await extGet(`${this.baseUrl}/${this.cfg.mangaSubString}/`));
+      // Alguns temas (ex.: Fleur Blanche) só listam os gêneros na home
+      if (!routes.size) collect(await extGet(`${this.baseUrl}/`));
     } catch {
       /* site bloqueado (CF) — fica vazio e o filtro responde lista vazia */
     }
@@ -1104,6 +1125,7 @@ export class MadaraSource extends MadaraBaseSource {
     page: number,
     mode: 'popular' | 'latest' | 'search',
     query = '',
+    byAltName = false,
   ): Promise<MangasPage> {
     const cfg = this.cfg;
     const form: Record<string, string> = {
@@ -1129,7 +1151,14 @@ export class MadaraSource extends MadaraBaseSource {
       form['vars[meta_key]'] = '_latest_update';
       form['vars[order]'] = 'DESC';
     } else if (query.trim()) {
-      form['vars[s]'] = query.trim();
+      if (byAltName) {
+        // WordPress ignora nomes alternativos — o WP Manga guarda em post meta
+        form['vars[meta_query][alternative][key]'] = '_wp_manga_alternative';
+        form['vars[meta_query][alternative][value]'] = query.trim();
+        form['vars[meta_query][alternative][compare]'] = 'LIKE';
+      } else {
+        form['vars[s]'] = query.trim();
+      }
     }
 
     const body = await extPost(`${this.baseUrl}/wp-admin/admin-ajax.php`, form, { xhr: true });
@@ -1146,8 +1175,21 @@ export class MadaraSource extends MadaraBaseSource {
     return this.ajaxList(page, 'latest');
   }
 
-  search(page: number, query: string): Promise<MangasPage> {
-    return this.ajaxList(page, 'search', query);
+  async search(page: number, query: string): Promise<MangasPage> {
+    const trimmed = query.trim();
+    if (!trimmed) return this.ajaxList(page, 'search');
+    // Busca por título + busca por nome alternativo (post meta), com merge
+    const [byName, byAltName] = await Promise.all([
+      this.ajaxList(page, 'search', trimmed),
+      this.ajaxList(page, 'search', trimmed, true),
+    ]);
+    const seen = new Set<string>();
+    const mangas = [...byName.mangas, ...byAltName.mangas].filter((manga) => {
+      if (seen.has(manga.id)) return false;
+      seen.add(manga.id);
+      return true;
+    });
+    return { mangas, hasNextPage: byName.hasNextPage || byAltName.hasNextPage };
   }
 }
 

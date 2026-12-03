@@ -61,10 +61,6 @@ interface RawManga {
   capitulos?: RawChapter[];
 }
 
-interface RawError {
-  message?: string;
-}
-
 // ── Montagem de URL de imagem (port de buildImageUrl) ───────────────────────
 
 const MD5_PATH_RE = /^\/[0-9a-fA-F]{32}\//;
@@ -330,9 +326,6 @@ export class GreenShitSource implements MangaSource {
     return out;
   }
 }
-
-/** Exposto para testes/erros de mensagem do site (ex.: "Faça login"). */
-export type { RawError };
 
 export function createGreenShitSource(config: GreenShitConfig): GreenShitSource {
   return new GreenShitSource(config);

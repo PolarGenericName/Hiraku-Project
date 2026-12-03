@@ -14,7 +14,7 @@
 const PROXY_BASE = '/api/ext';
 const TEXT_TIMEOUT_MS = 25000;
 
-export type ExtErrorKind = 'network' | 'blocked' | 'cloudflare' | 'http' | 'parsing';
+export type ExtErrorKind = 'network' | 'blocked' | 'cloudflare' | 'captcha' | 'http' | 'parsing';
 
 /** Erro de acesso remoto com mensagem amigável em PT-BR. */
 export class ExtError extends Error {
@@ -29,7 +29,8 @@ export class ExtError extends Error {
 }
 
 interface ProxyErrorBody {
-  error?: string;
+  /** Erro do proxy é string; o corpo do site vem como objeto com `code`. */
+  error?: string | { code?: string; message?: string };
   message?: string;
 }
 
@@ -61,15 +62,37 @@ export interface ExtResult {
 
 /**
  * Cloudflare é intermitente (managed challenge) — como no Mihon, uma nova
- * tentativa costuma passar. Tenta de novo uma vez após 2,5s.
+ * tentativa costuma passar; persistindo o desafio (ou vindo um gate do site,
+ * quando `canVerify`), abre a janela de verificação e repete com os cookies
+ * obtidos. Verificação só roda uma vez por chamada para não reabrir janelas.
  */
-async function withChallengeRetry<T>(run: () => Promise<T>): Promise<T> {
+async function withChallengeRetry<T>(
+  url: string,
+  canVerify: boolean,
+  run: () => Promise<T>,
+): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    if (error instanceof ExtError && error.kind === 'cloudflare') {
+    if (!(error instanceof ExtError)) throw error;
+    if (error.kind === 'cloudflare') {
       await new Promise((resolve) => setTimeout(resolve, 2500));
-      return run();
+      try {
+        return await run();
+      } catch (retryError) {
+        if (
+          retryError instanceof ExtError &&
+          retryError.kind === 'cloudflare' &&
+          (await verifySite(url))
+        ) {
+          return await run();
+        }
+        throw retryError;
+      }
+    }
+    // Gate do site em página (GET): usuário completa na janela e refaz.
+    if (error.kind === 'captcha' && canVerify && (await verifySite(url))) {
+      return await run();
     }
     throw error;
   }
@@ -82,7 +105,12 @@ async function toExtError(response: Response): Promise<ExtError> {
   } catch {
     /* resposta sem JSON */
   }
-  const code = body?.error || body?.message || `HTTP ${response.status}`;
+  const siteCode =
+    typeof body?.error === 'object' && body.error?.code ? String(body.error.code) : undefined;
+  const code =
+    (typeof body?.error === 'string' && body.error) ||
+    (typeof body?.message === 'string' && body.message) ||
+    `HTTP ${response.status}`;
   if (response.status === 503 && code === 'cloudflare') {
     return new ExtError(
       'O site está pedindo verificação de segurança (Cloudflare). Tente novamente em instantes.',
@@ -90,10 +118,97 @@ async function toExtError(response: Response): Promise<ExtError> {
       response.status,
     );
   }
+  // Gate do site (ex.: Turnstile do Aurora) — fluxo de verificação no http.ts
+  if (siteCode === 'captcha_required' || siteCode === 'captcha') {
+    return new ExtError(
+      'Este conteúdo exige verificação humana. Tente novamente.',
+      'captcha',
+      response.status,
+    );
+  }
   if (response.status === 403) {
     return new ExtError('O site bloqueou o acesso a este conteúdo.', 'blocked', response.status);
   }
   return new ExtError(`Falha ao acessar o site (${code}).`, 'http', response.status);
+}
+
+// ── Verificação humana (janela tipo WebView do Mihon) ─────────────────────────
+// Alguns sites exigem uma verificação (Turnstile/Cloudflare) antes de liberar o
+// conteúdo. Como no Mihon, a resolução acontece numa janela real aberta pelo
+// app; os cookies obtidos ficam guardados por origem e voltam no header cookie
+// das próximas chamadas ao mesmo site (repassados pelo proxy local).
+
+/** Validade dos cookies guardados na verificação. */
+const VERIFY_TTL_MS = 60 * 60 * 1000;
+const verifiedJar = new Map<string, Map<string, { value: string; at: number }>>();
+
+/**
+ * Abre a janela de verificação de `url` e guarda os cookies da origem
+ * obtidos quando a janela é fechada. false quando não há janela disponível
+ * (fora do Electron) ou a chamada falha — o erro original segue normalmente.
+ */
+export async function verifySite(url: string): Promise<boolean> {
+  const api = window.electronAPI;
+  if (!api?.openVerification) return false;
+  let origin: string;
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    return false;
+  }
+  try {
+    const result = await api.openVerification(url);
+    if (!result) return false;
+    const at = Date.now();
+    const jar = verifiedJar.get(origin) ?? new Map<string, { value: string; at: number }>();
+    for (const cookie of result.cookies) {
+      if (cookie.name) jar.set(cookie.name, { value: cookie.value, at });
+    }
+    verifiedJar.set(origin, jar);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Aplica por cima os cookies guardados na verificação (os mais recentes
+ * vencem) sem tirar os que a fonte enviou de forma explícita.
+ */
+function withVerifiedCookies(
+  url: string,
+  headers?: Record<string, string>,
+): Record<string, string> | undefined {
+  let origin: string;
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    return headers;
+  }
+  const jar = verifiedJar.get(origin);
+  if (!jar) return headers;
+  const cookieKey = headers
+    ? Object.keys(headers).find((key) => key.toLowerCase() === 'cookie')
+    : undefined;
+  const merged = new Map<string, string>();
+  const explicit = cookieKey ? headers?.[cookieKey] : undefined;
+  if (explicit) {
+    for (const pair of explicit.split(';')) {
+      const eq = pair.indexOf('=');
+      if (eq > 0) merged.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+    }
+  }
+  const now = Date.now();
+  let fresh = 0;
+  for (const [name, entry] of jar) {
+    if (now - entry.at > VERIFY_TTL_MS) continue;
+    merged.set(name, entry.value);
+    fresh++;
+  }
+  if (!fresh) return headers;
+  const out = { ...(headers ?? {}) };
+  out[cookieKey ?? 'cookie'] = [...merged].map(([name, value]) => `${name}=${value}`).join('; ');
+  return out;
 }
 
 /** Monta a query string de GET com headers opcionais (JSON). */
@@ -109,7 +224,11 @@ function getQuery(url: string, options: ExtOptions): string {
 async function runExtGet(url: string, options: ExtOptions): Promise<ExtResult> {
   let response: Response;
   try {
-    response = await fetch(`${PROXY_BASE}?${getQuery(url, options)}`, {
+    const query = getQuery(url, {
+      ...options,
+      headers: withVerifiedCookies(url, options.headers),
+    });
+    response = await fetch(`${PROXY_BASE}?${query}`, {
       signal: AbortSignal.timeout(TEXT_TIMEOUT_MS),
     });
   } catch (error) {
@@ -128,10 +247,15 @@ async function runExtPost(
 ): Promise<ExtResult> {
   let response: Response;
   try {
+    const target = typeof body.url === 'string' ? body.url : '';
     response = await fetch(PROXY_BASE, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...body, xhr: options.xhr !== false, headers: options.headers }),
+      body: JSON.stringify({
+        ...body,
+        xhr: options.xhr !== false,
+        headers: withVerifiedCookies(target, options.headers),
+      }),
       signal: AbortSignal.timeout(TEXT_TIMEOUT_MS),
     });
   } catch (error) {
@@ -154,12 +278,12 @@ async function readExtResult(response: Response): Promise<ExtResult> {
 
 /** GET de texto (HTML/JSON) pelo proxy. */
 export async function extGet(url: string, options: ExtOptions = {}): Promise<string> {
-  return withChallengeRetry(async () => (await runExtGet(url, options)).text);
+  return withChallengeRetry(url, true, async () => (await runExtGet(url, options)).text);
 }
 
 /** GET de texto retornando também os cookies setados pelo site. */
 export async function extGetRaw(url: string, options: ExtOptions = {}): Promise<ExtResult> {
-  return withChallengeRetry(() => runExtGet(url, options));
+  return withChallengeRetry(url, true, () => runExtGet(url, options));
 }
 
 /** POST de formulário (admin-ajax.php etc.) pelo proxy. */
@@ -168,16 +292,9 @@ export async function extPost(
   form: Record<string, string>,
   options: ExtOptions = {},
 ): Promise<string> {
-  return withChallengeRetry(async () => (await runExtPost({ url, form }, options)).text);
-}
-
-/** POST de formulário retornando também os cookies setados pelo site. */
-export async function extPostRaw(
-  url: string,
-  form: Record<string, string>,
-  options: ExtOptions = {},
-): Promise<ExtResult> {
-  return withChallengeRetry(() => runExtPost({ url, form }, options));
+  // POST não abre janela de gate automático: endpoints de API não têm o
+  // widget — a fonte que usa gate (ex.: Aurora) chama verifySite na página.
+  return withChallengeRetry(url, false, async () => (await runExtPost({ url, form }, options)).text);
 }
 
 /** POST com corpo JSON (APIs que exigem application/json) pelo proxy. */
@@ -186,7 +303,7 @@ export async function extPostJson(
   json: unknown,
   options: ExtOptions = {},
 ): Promise<string> {
-  return withChallengeRetry(async () => (await runExtPost({ url, json }, options)).text);
+  return withChallengeRetry(url, false, async () => (await runExtPost({ url, json }, options)).text);
 }
 
 /** POST JSON retornando também cookies e a flag x-encrypted da resposta. */
@@ -195,7 +312,7 @@ export async function extPostJsonRaw(
   json: unknown,
   options: ExtOptions = {},
 ): Promise<ExtResult> {
-  return withChallengeRetry(() => runExtPost({ url, json }, options));
+  return withChallengeRetry(url, false, () => runExtPost({ url, json }, options));
 }
 
 /**

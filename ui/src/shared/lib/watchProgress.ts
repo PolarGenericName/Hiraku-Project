@@ -141,24 +141,6 @@ export function getResumeTime(animeId: string, episodeId: string): number {
   return progress.currentTime;
 }
 
-/** Retorna todos os episódios assistidos de um anime */
-export function getWatchedEpisodes(animeId: string): EpisodeProgress[] {
-  const data = getAll();
-  const anime = data[animeId];
-  if (!anime) return [];
-  return Object.values(anime.episodes).filter((ep) => ep.completed);
-}
-
-/** Retorna episódios parcialmente assistidos */
-export function getPartialEpisodes(animeId: string): EpisodeProgress[] {
-  const data = getAll();
-  const anime = data[animeId];
-  if (!anime) return [];
-  return Object.values(anime.episodes).filter(
-    (ep) => !ep.completed && ep.currentTime > 0
-  );
-}
-
 /** Retorna true se o episódio foi completado */
 export function isEpisodeCompleted(animeId: string, episodeId: string): boolean {
   const progress = getEpisodeProgress(animeId, episodeId);

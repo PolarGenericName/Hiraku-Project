@@ -3,12 +3,13 @@
  * verifica se o indicador aparece e se a imagem escala.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = process.env.SHOTS_DIR || 'C:/Users/USER/AppData/Local/Temp/opencode/shots';
+const OUT = process.env.SHOTS_DIR || path.join(os.tmpdir(), 'opencode', 'shots');
 const BASE = 'http://localhost:3000';
 const MANGA_ID = 'bWFuZ2Evb25lLXBpZWNl';
 

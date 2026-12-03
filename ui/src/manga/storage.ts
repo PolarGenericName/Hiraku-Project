@@ -187,11 +187,6 @@ export function updateLibraryEntry(
   saveLibrary(entries);
 }
 
-export function isInLibrary(sourceId: string, mangaId: string): boolean {
-  const key = `${sourceId}:${mangaId}`;
-  return getLibrary().some((e) => e.key === key);
-}
-
 /**
  * Zera a leitura de capítulos específicos: apaga o histórico deles e
  * recalcula o lastReadChapter da biblioteca com o que restou.

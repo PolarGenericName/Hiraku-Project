@@ -3,6 +3,14 @@ productName: Hiraku
 copyright: Copyright © 2026 Hiraku
 npmRebuild: false
 
+# Só os idiomas do app (PT-BR com fallback en-US) — corta ~40MB de locales
+electronLanguages:
+  - en-US
+  - pt-BR
+
+# Instaladores menores (LZMA máximos; build um pouco mais lento)
+compression: maximum
+
 directories:
   output: release
   buildResources: assets

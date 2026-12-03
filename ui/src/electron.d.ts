@@ -47,6 +47,13 @@ interface ElectronAPI {
   secureEncrypt: (text: string) => string | null;
   /** Descriptografa o texto gerado por secureEncrypt (null se falhar). */
   secureDecrypt: (text: string) => string | null;
+  /**
+   * Abre a janela de verificação (CAPTCHA/Cloudflare) na URL e devolve os
+   * cookies da origem quando a janela é fechada; null se indisponível.
+   */
+  openVerification: (
+    url: string,
+  ) => Promise<{ cookies: Array<{ name: string; value: string }> } | null>;
 }
 
 declare global {

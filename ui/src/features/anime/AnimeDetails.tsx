@@ -1,10 +1,11 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, lazy, Suspense } from 'react';
 import { useRoute, useLocation } from 'wouter';
 import { useAnimeDetails, useSeasons, useEpisodes, useRecommendations } from '@/shared/hooks/useAnime';
 import { getEpisodeStream } from '@/providers';
 import { searchAniList } from '@/shared/lib/anilist';
 import type { EpisodeStream } from '@/providers/types';
-import VideoPlayer from '@/features/anime/VideoPlayer';
+// hls.js só é baixado quando o usuário toca um episódio
+const VideoPlayer = lazy(() => import('@/features/anime/VideoPlayer'));
 import { Loader2, ArrowLeft, Play, Search, ChevronDown, Bookmark, Film, X, Star, Eye } from 'lucide-react';
 import LoadingAnimation from '@/shared/components/LoadingAnimation';
 import { useAccount } from '@/contexts/AccountContext';
@@ -21,7 +22,7 @@ export default function AnimeDetails() {
   const [, setLocation] = useLocation();
   const animeId = params?.id ? Number(params.id) : null;
 
-  const { anime, providerSlug, providerDetails, loading, error } = useAnimeDetails(animeId);
+  const { anime, providerSlug, providerSeason, providerDetails, loading, error } = useAnimeDetails(animeId);
 
   const { seasons } = useSeasons(providerSlug);
   const [selectedSeason, setSelectedSeason] = useState<number | undefined>(undefined);
@@ -141,12 +142,16 @@ export default function AnimeDetails() {
     }
   };
 
-  // Auto-select first season
+  // Auto-select the matched season (or the first one)
   useEffect(() => {
     if (seasons.length > 0 && selectedSeason === undefined) {
-      setSelectedSeason(seasons[0].number);
+      const preferred =
+        providerSeason && seasons.some((s) => s.number === providerSeason)
+          ? providerSeason
+          : seasons[0].number;
+      setSelectedSeason(preferred);
     }
-  }, [seasons, selectedSeason]);
+  }, [seasons, selectedSeason, providerSeason]);
 
   // Persiste o total de episódios do anime (estatísticas: "anime completo")
   useEffect(() => {
@@ -154,10 +159,12 @@ export default function AnimeDetails() {
     const total =
       anime?.episodes ??
       (seasons.length > 0
-        ? seasons.reduce((sum, s) => sum + (s.episodeCount || 0), 0)
+        ? providerSeason
+          ? seasons.find((s) => s.number === providerSeason)?.episodeCount || 0
+          : seasons.reduce((sum, s) => sum + (s.episodeCount || 0), 0)
         : 0);
     if (total > 0) setAnimeTotalEpisodes(String(animeId), total);
-  }, [animeId, anime?.episodes, seasons]);
+  }, [animeId, anime?.episodes, seasons, providerSeason]);
 
   // Reset season when slug changes
   useEffect(() => {
@@ -677,16 +684,18 @@ export default function AnimeDetails() {
 
       {/* Video Player */}
       {playerStream && animeId && (
-        <VideoPlayer
-          stream={playerStream}
-          animeId={String(animeId)}
-          animeTitle={anime?.title?.romaji || anime?.title?.english || ''}
-          animeCover={anime?.coverImage?.large || anime?.coverImage?.medium || ''}
-          animeGenres={anime?.genres}
-          animeYear={anime?.seasonYear}
-          onClose={() => setPlayerStream(null)}
-          onNextEpisode={playerStream.nextEpisode ? handleNextEpisode : undefined}
-        />
+        <Suspense fallback={<LoadingAnimation />}>
+          <VideoPlayer
+            stream={playerStream}
+            animeId={String(animeId)}
+            animeTitle={anime?.title?.romaji || anime?.title?.english || ''}
+            animeCover={anime?.coverImage?.large || anime?.coverImage?.medium || ''}
+            animeGenres={anime?.genres}
+            animeYear={anime?.seasonYear}
+            onClose={() => setPlayerStream(null)}
+            onNextEpisode={playerStream.nextEpisode ? handleNextEpisode : undefined}
+          />
+        </Suspense>
       )}
     </div>
   );

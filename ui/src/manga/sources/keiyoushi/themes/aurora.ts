@@ -2,15 +2,16 @@
  * Tema Aurora (Next.js + API de leitura com páginas criptografadas) —
  * port TS de keiyoushi/extensions-source/lib-multisrc/aurora (Apache 2.0).
  *
- * Cobre LeitorDeMangas, MangaNYX, MangasBrasuka e MugiwarasOficial:
+ * Cobre LeitorDeMangas, MangasBrasuka e MugiwarasOficial:
  * - listas em `/catalogo` e `/novidades` (dados no flight data do Next.js)
  * - busca filtrando o catálogo no cliente (como no original)
  * - detalhes + capítulos na página da série (JSON-LD ComicSeries / flight)
- * - páginas: POST `/api/reader/unlock` (libera o gate), GET do capítulo com
- *   `rsc: 1` e descriptografia HMAC-SHA256 dos URLs das imagens
+ * - páginas: GET do capítulo com `rsc: 1`; sem páginas, o gate de leitura
+ *   (`POST /api/gate/start` + link do gate + `GET /gate/callback?token=`)
+ *   libera o capítulo e as imagens são descriptografadas (HMAC-SHA256)
  *
- * O gate e os cookies (`mnx_adulto`, `mnx_gate_*`) ficam num jar por fonte;
- * a chave de descriptografia vem de `/api/atfield/key?v=&e=` (cacheada).
+ * O gate e o cookie `mnx_adulto` ficam num jar por fonte; a chave de
+ * descriptografia vem de `/api/atfield/key?v=&e=` (cacheada por v+e).
  */
 
 import type {
@@ -21,7 +22,7 @@ import type {
   MangasPage,
   MangaSummary,
 } from '../../../types';
-import { extGetRaw, extImage, extPostJsonRaw, ExtError } from '../http';
+import { extGetRaw, extImage, extPostJsonRaw, ExtError, verifySite } from '../http';
 import { decodeId, encodeId } from './madara';
 import { extractNextJs, extractNextJsAuto, type Json } from './nextjs';
 
@@ -251,6 +252,10 @@ async function auroraDecrypt(payload: string, key: string): Promise<string> {
 
 // ── Motor ───────────────────────────────────────────────────────────────────
 
+const GATE_WAIT_MS = 10_000;
+const GATE_RETRY_MS = 2_000;
+const GATE_ATTEMPTS = 3;
+
 export class AuroraSource implements MangaSource {
   readonly id: string;
   readonly name: string;
@@ -286,10 +291,9 @@ export class AuroraSource implements MangaSource {
     }
   }
 
-  private cookieHeader(extra?: Record<string, string>): string {
+  private cookieHeader(): string {
     const all = new Map(this.jar);
     all.set('mnx_adulto', '1');
-    if (extra) for (const [name, value] of Object.entries(extra)) all.set(name, value);
     return [...all].map(([name, value]) => `${name}=${value}`).join('; ');
   }
 
@@ -470,21 +474,6 @@ export class AuroraSource implements MangaSource {
 
   // ── Páginas ───────────────────────────────────────────────────────────────
 
-  private async unlock(chapterPath: string): Promise<void> {
-    const result = await extPostJsonRaw(
-      `${this.baseUrl}/api/reader/unlock`,
-      { returnTo: chapterPath },
-      {
-        headers: {
-          origin: this.origin,
-          referer: `${this.baseUrl}/`,
-          accept: 'application/json',
-        },
-      },
-    );
-    this.absorb(result.cookies);
-  }
-
   private async getKey(payload: string, refererPath: string): Promise<string> {
     const { v, e } = getParams(payload);
     const cacheKey = `${v}:${e}`;
@@ -511,24 +500,107 @@ export class AuroraSource implements MangaSource {
     return key;
   }
 
+  /**
+   * Gate de leitura (port de Aurora.unlockChapter): POST `/api/gate/start`,
+   * solicitação do link do gate sem seguir a cadeia de redirects (afiliados
+   * na cadeia quebram a leitura), espera de 10s desde o start e callback com
+   * token até 3 tentativas (respostas sem páginas = `gate_error=too_fast`).
+   *
+   * Quando o site exige verificação humana (Turnstile), abre a janela de
+   * verificação na página do capítulo e refaz a liberação com os cookies
+   * obtidos — mesmo fluxo da WebView de captcha do Mihon.
+   */
+  private async unlockChapter(
+    chapterUrl: string,
+    entryUrl: string,
+    rscHeaders: Record<string, string>,
+  ): Promise<Array<{ url: string }> | null> {
+    try {
+      return await this.unlockGate(chapterUrl, entryUrl, rscHeaders);
+    } catch (error) {
+      if (error instanceof ExtError && error.kind === 'captcha' && (await verifySite(chapterUrl))) {
+        return await this.unlockGate(chapterUrl, entryUrl, rscHeaders);
+      }
+      throw error;
+    }
+  }
+
+  private async unlockGate(
+    chapterUrl: string,
+    entryUrl: string,
+    rscHeaders: Record<string, string>,
+  ): Promise<Array<{ url: string }> | null> {
+    const startedAt = Date.now();
+    const result = await extPostJsonRaw(
+      `${this.baseUrl}/api/gate/start`,
+      { returnTo: new URL(chapterUrl).pathname },
+      {
+        headers: {
+          origin: this.origin,
+          referer: entryUrl,
+          accept: 'application/json',
+        },
+      },
+    );
+    this.absorb(result.cookies);
+
+    let token: string | undefined;
+    let gateUrl: string | undefined;
+    try {
+      const parsed = JSON.parse(result.text) as { data?: { token?: unknown; gateUrl?: unknown } };
+      token = typeof parsed.data?.token === 'string' ? parsed.data.token : undefined;
+      gateUrl = typeof parsed.data?.gateUrl === 'string' ? parsed.data.gateUrl : undefined;
+    } catch {
+      /* corpo inválido */
+    }
+    if (!token || !gateUrl) {
+      throw new ExtError('Não foi possível liberar a leitura deste capítulo.', 'blocked');
+    }
+
+    // O servidor só exige que o link do gate tenha sido solicitado — seguir a
+    // cadeia de redirects (afiliados) falharia a leitura.
+    try {
+      await extGetRaw(gateUrl, { headers: { referer: chapterUrl } });
+    } catch {
+      /* pedido já registrado pelo servidor */
+    }
+
+    const callback = new URL('/gate/callback', `${this.baseUrl}/`);
+    callback.searchParams.set('token', token);
+
+    // minWaitSeconds diz 0, mas callbacks antes de ~10s do start recebem
+    // gate_error=too_fast
+    const remaining = GATE_WAIT_MS - (Date.now() - startedAt);
+    if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
+
+    for (let attempt = 0; attempt < GATE_ATTEMPTS; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, GATE_RETRY_MS));
+      const text = await this.get(callback.toString(), rscHeaders);
+      const pages = extractNextJsAuto(text, decodePages);
+      if (pages) return pages;
+    }
+    return null;
+  }
+
   async getPages(chapterId: string): Promise<MangaPage[]> {
     const parts = decodeId(chapterId).split('/');
     if (parts.length < 3) return [];
     const [type, slug, number] = parts;
     const mangaPath = `/${type}/${slug}`;
     const chapterPath = `${mangaPath}/${number}`;
+    const chapterUrl = `${this.baseUrl}${chapterPath}`;
+    const entryUrl = `${this.baseUrl}${mangaPath}`;
 
-    await this.unlock(chapterPath);
-
-    const text = await this.get(`${this.baseUrl}${chapterPath}`, {
+    const rscHeaders = {
       rsc: '1',
-      referer: `${this.baseUrl}${mangaPath}`,
       'next-url': mangaPath,
-      cookie: this.cookieHeader({ [`mnx_gate_${number}`]: '1' }),
+      referer: entryUrl,
       accept: 'text/x-component, text/html, */*',
-    });
+    };
 
-    const pages = extractNextJsAuto(text, decodePages);
+    const text = await this.get(chapterUrl, rscHeaders);
+    const pages =
+      extractNextJsAuto(text, decodePages) ?? (await this.unlockChapter(chapterUrl, entryUrl, rscHeaders));
     if (!pages) throw new ExtError('Nenhuma página encontrada no capítulo.', 'parsing');
 
     const out: MangaPage[] = [];

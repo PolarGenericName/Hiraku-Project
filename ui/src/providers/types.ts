@@ -6,12 +6,47 @@
 export interface AnimeResult {
   id: string;
   title: string;
+  /** Título em inglês (a API usa a chave `US`) */
   titleAlternative?: string;
+  /** Título JP (romaji na API) — âncora principal do matching */
+  titleJp?: string;
   thumbnail?: string;
+  /** Versões de imagem do poster (srcset: "url 185w, ...") */
+  thumbnailSrcset?: string;
   score?: number;
   type?: string;
   year?: number;
   season?: string;
+  audio?: string;
+  status?: string;
+  /** Último episódio publicado (ISO date) */
+  lastEpisodeAt?: string;
+  mostLiked?: boolean;
+}
+
+/** Anime relacionado (filmes, sagas, coleções) */
+export interface RelatedAnime {
+  id: string;
+  title: string;
+  titleJp?: string;
+  thumbnail?: string;
+  audio?: string;
+  status?: string;
+  year?: number;
+}
+
+/** Grupo de relacionamentos (ex.: "Coleção", "Do mesmo anime") */
+export interface RelationGroup {
+  title: string;
+  sub?: string;
+  items: RelatedAnime[];
+}
+
+/** Referência ao primeiro episódio do anime */
+export interface EpisodeRef {
+  id: string;
+  season: number;
+  number: number;
 }
 
 export interface AnimeDetails {
@@ -22,6 +57,8 @@ export interface AnimeDetails {
   titleAlternative?: string;
   description?: string;
   thumbnail?: string;
+  /** Versões de imagem do poster (srcset: "url 185w, ...") */
+  thumbnailSrcset?: string;
   bannerImage?: string;
   score?: number;
   status?: string;
@@ -31,6 +68,10 @@ export interface AnimeDetails {
   season?: string;
   totalEpisodes?: number;
   ageRating?: string;
+  /** Duração típica do episódio em minutos (quando a API informa) */
+  runtime?: number;
+  firstEpisode?: EpisodeRef;
+  relations?: RelationGroup[];
   nextAir?: {
     date: string;
     time: string;

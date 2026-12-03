@@ -36,6 +36,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   backupSelectFolder: () => ipcRenderer.invoke('backup-select-folder'),
   backupWrite: (dir, fileName, content) => ipcRenderer.invoke('backup-write', dir, fileName, content),
 
+  // Verificação humana (janela de CAPTCHA/Cloudflare) — devolve os cookies
+  // da origem quando a janela é fechada; null se indisponível
+  openVerification: (url) => ipcRenderer.invoke('verify-open', url),
+
   // Criptografia local (safeStorage do SO) — usado pelo tracker store
   secureEncrypt: (text) => ipcRenderer.sendSync('data-encrypt', text),
   secureDecrypt: (text) => ipcRenderer.sendSync('data-decrypt', text),
