@@ -1,6 +1,6 @@
 {
   "name": "hiraku",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Aplicativo de transmissão de anime",
   "author": "Hiraku Project",
   "type": "module",
@@ -14,6 +14,7 @@
     "start": "cross-env NODE_ENV=production node dist/index.cjs",
     "preview": "vite preview --host",
     "check": "tsc --noEmit",
+    "sources:check": "tsx scripts/check-keiyoushi.ts",
     "electron": "concurrently \"tsx server/index.ts\" \"vite --host\" \"cross-env ELECTRON_DEV=1 electron .\"",
     "electron:build": "tsc --noEmit && vite build && esbuild server/index.ts --platform=node --packages=external --bundle --format=cjs --outfile=dist/index.cjs && electron-builder --win nsis:x64 nsis:arm64",
     "electron:build:linux": "tsc --noEmit && vite build && esbuild server/index.ts --platform=node --packages=external --bundle --format=cjs --outfile=dist/index.cjs && electron-builder --linux tar.gz:x64",
@@ -53,6 +54,5 @@
     "typescript": "5.6.3",
     "vite": "^7.1.7",
     "wouter": "^3.3.5"
-  },
-  "packageManager": "pnpm@10.4.1+sha512.c753b6c3ad7afa13af388fa6d808035a008e30ea9993f58c6663e2bc5ff21679aa834db094987129aa4d488b86df57f7b634981b2f827cdcacc698cc0cfb88af"
+  }
 }
