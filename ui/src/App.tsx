@@ -11,6 +11,8 @@ import LoadingAnimation from "./shared/components/LoadingAnimation";
 const Home = lazy(() => import("./features/home/Home"));
 const Search = lazy(() => import("./features/search/Search"));
 const AnimeDetails = lazy(() => import("./features/anime/AnimeDetails"));
+// Janela flutuante do player (renderiza sem Layout)
+const MiniPlayer = lazy(() => import("./features/anime/MiniPlayer"));
 const AnimesPage = lazy(() => import("./features/catalog/AnimesPage"));
 const FilmesPage = lazy(() => import("./features/catalog/FilmesPage"));
 const Profile = lazy(() => import("./features/profile/Profile"));
@@ -46,6 +48,15 @@ const AccountSetup = lazy(() => import("./features/profile/AccountSetup"));
 function AppContent() {
   const { isSetup } = useAccount();
   const [location] = useLocation();
+
+  // Janela flutuante do player: só o vídeo, sem Layout nem onboarding
+  if (location === '/mini') {
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <MiniPlayer />
+      </Suspense>
+    );
+  }
 
   return (
     <>

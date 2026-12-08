@@ -17,6 +17,30 @@ interface DiscordActivity {
   type?: number;
 }
 
+/** Payload da janela flutuante do player. */
+interface MiniPayload {
+  /** Stream no proxy local (caminho relativo) */
+  url: string;
+  /** Nome do episódio exibido na barra */
+  title: string;
+  /** Posição inicial em segundos */
+  time: number;
+  /** true = abre pausado */
+  paused: boolean;
+}
+
+/** Comando do mini-player para a janela principal. */
+interface MiniCommand {
+  type: 'play' | 'pause' | 'seek' | 'time' | 'restore';
+  time?: number;
+}
+
+/** Estado da janela principal para o mini-player. */
+interface MiniState {
+  type: 'pause' | 'sync' | 'seek';
+  time: number;
+}
+
 interface ElectronAPI {
   minimize: () => Promise<void>;
   maximize: () => Promise<void>;
@@ -54,6 +78,20 @@ interface ElectronAPI {
   openVerification: (
     url: string,
   ) => Promise<{ cookies: Array<{ name: string; value: string }> } | null>;
+  /** Abre a janela flutuante do player; false se indisponível. */
+  openMini?: (payload: MiniPayload) => Promise<boolean>;
+  /** Fecha a janela flutuante. */
+  closeMini?: () => Promise<void>;
+  /** Mini-player → janela principal: comando de reprodução. */
+  sendMiniCommand?: (cmd: MiniCommand) => void;
+  /** Janela principal escuta os comandos do mini-player. */
+  onMiniCommand?: (callback: (cmd: MiniCommand) => void) => () => void;
+  /** Janela principal → mini-player: estado da reprodução. */
+  sendPlayerState?: (state: MiniState) => void;
+  /** Mini-player escuta o estado da janela principal. */
+  onPlayerState?: (callback: (state: MiniState) => void) => () => void;
+  /** Avisa a janela principal que o mini-player foi fechado. */
+  onMiniClosed?: (callback: () => void) => () => void;
 }
 
 declare global {

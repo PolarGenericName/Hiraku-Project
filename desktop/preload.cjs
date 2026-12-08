@@ -40,6 +40,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // da origem quando a janela é fechada; null se indisponível
   openVerification: (url) => ipcRenderer.invoke('verify-open', url),
 
+  // Mini-player (janela flutuante do player)
+  openMini: (payload) => ipcRenderer.invoke('mini-open', payload),
+  closeMini: () => ipcRenderer.invoke('mini-close'),
+  sendMiniCommand: (cmd) => ipcRenderer.send('mini-command', cmd),
+  onMiniCommand: (callback) => on('mini-command', callback),
+  sendPlayerState: (state) => ipcRenderer.send('player-state', state),
+  onPlayerState: (callback) => on('player-state', callback),
+  onMiniClosed: (callback) => on('mini-closed', callback),
+
   // Criptografia local (safeStorage do SO) — usado pelo tracker store
   secureEncrypt: (text) => ipcRenderer.sendSync('data-encrypt', text),
   secureDecrypt: (text) => ipcRenderer.sendSync('data-decrypt', text),

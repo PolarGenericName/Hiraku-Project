@@ -55,6 +55,7 @@ Escolha a versão para o seu sistema operacional:
 |-------|------|
 | `Espaço` / `K` | Play / Pause |
 | `F` | Tela cheia |
+| `P` | Mini-player (janela flutuante) |
 | `M` | Mudo |
 | `←` / `→` | Retroceder / Avançar 10s |
 | `↑` / `↓` | Aumentar / Diminuir volume |

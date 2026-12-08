@@ -3,7 +3,7 @@ import Hls from 'hls.js';
 import {
   X, Play, Pause, Volume2, VolumeX, Volume1,
   Maximize, Minimize, Settings, SkipForward, SkipBack,
-  Languages, Gauge, Zap, PictureInPicture2
+  Languages, Gauge, Zap, AppWindow
 } from 'lucide-react';
 import type { EpisodeStream } from '@/providers/types';
 import { saveEpisodeProgress, getResumeTime } from '@/shared/lib/watchProgress';
@@ -29,6 +29,15 @@ interface VideoPlayerProps {
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
+/** URL do stream no proxy local (akumast -> /stream; relativa fica como está). */
+function toProxyUrl(rawUrl: string): string | null {
+  if (rawUrl === 'https://akumast.net' || rawUrl.startsWith('https://akumast.net/')) {
+    return rawUrl.replace('https://akumast.net', '/stream');
+  }
+  if (rawUrl.startsWith('/')) return rawUrl;
+  return null;
+}
+
 export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, animeGenres, animeYear, onClose, onNextEpisode }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -44,7 +53,8 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isPip, setIsPip] = useState(false);
+  const [miniOpen, setMiniOpen] = useState(false);
+  const lastMiniSync = useRef(0);
   const [showControls, setShowControls] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
   const [showLanguages, setShowLanguages] = useState(false);
@@ -90,12 +100,7 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
     // The stream URL is an HLS manifest disguised as .jpg
     // e.g. https://akumast.net/i/.../h.jpg -> /stream/i/.../h.jpg
     const rawUrl = currentStream.url;
-    const proxyUrl =
-      rawUrl === 'https://akumast.net' || rawUrl.startsWith('https://akumast.net/')
-        ? rawUrl.replace('https://akumast.net', '/stream')
-        : rawUrl.startsWith('/')
-          ? rawUrl
-          : null;
+    const proxyUrl = toProxyUrl(rawUrl);
 
     if (!proxyUrl) {
       // External URLs are blocked by CSP media-src — fail loudly instead of spinning forever
@@ -314,20 +319,7 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
   }, []);
 
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    const onEnter = () => setIsPip(true);
-    const onLeave = () => setIsPip(false);
-    video.addEventListener('enterpictureinpicture', onEnter);
-    video.addEventListener('leavepictureinpicture', onLeave);
-    return () => {
-      video.removeEventListener('enterpictureinpicture', onEnter);
-      video.removeEventListener('leavepictureinpicture', onLeave);
-    };
-  }, []);
-
-  // Metadados da mídia: a janela flutuante (PiP) mostra o nome do episódio
+  // Metadados da mídia: o overlay do sistema mostra o nome do episódio
   // como título (e o anime como artista) em vez da URL de origem.
   useEffect(() => {
     if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
@@ -396,16 +388,74 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
     }
   }, []);
 
-  const togglePip = useCallback(() => {
+  // ── Mini-player (janela flutuante) ───────────────────────────────────────
+  const openMiniPlayer = useCallback(async () => {
     const video = videoRef.current;
-    if (!video) return;
-    if (!document.pictureInPictureEnabled) return;
-    if (document.pictureInPictureElement) {
-      document.exitPictureInPicture().catch(() => {});
-    } else {
-      video.requestPictureInPicture().catch(() => {});
-    }
+    const api = window.electronAPI;
+    if (!video || !api?.openMini || !currentStream) return;
+    const url = toProxyUrl(currentStream.url);
+    if (!url) return;
+    const episodeLabel = `T${stream.season} E${stream.number}`;
+    const ok = await api.openMini({
+      url,
+      title: stream.title?.trim() || `${animeTitle || 'Hiraku'} · ${episodeLabel}`,
+      time: video.currentTime,
+      paused: video.paused,
+    });
+    if (!ok) return;
+    video.pause();
+    setMiniOpen(true);
+  }, [currentStream, stream.season, stream.number, stream.title, animeTitle]);
+
+  // Comandos do mini: quem dá play num lado pausa o outro (sem áudio dobrado).
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api?.onMiniCommand) return;
+    const offCommand = api.onMiniCommand((cmd) => {
+      const video = videoRef.current;
+      if (!video || !cmd) return;
+      if (cmd.type === 'restore') {
+        // sair do mini = voltar a tocar no player principal
+        if (typeof cmd.time === 'number') video.currentTime = cmd.time;
+        video.play().catch(() => {});
+        return;
+      }
+      if (cmd.type === 'play' || cmd.type === 'pause') {
+        video.pause();
+      } else if (typeof cmd.time === 'number') {
+        if (cmd.type === 'seek' || video.paused) video.currentTime = cmd.time;
+      }
+    });
+    const offClosed = api.onMiniClosed?.(() => setMiniOpen(false));
+    return () => {
+      offCommand?.();
+      offClosed?.();
+    };
   }, []);
+
+  // Estado da janela principal para o mini (tempo, pausa).
+  useEffect(() => {
+    const video = videoRef.current;
+    const api = window.electronAPI;
+    if (!video || !api?.sendPlayerState || !miniOpen) return;
+    const onTime = () => {
+      const now = Date.now();
+      if (now - lastMiniSync.current < 1000) return;
+      lastMiniSync.current = now;
+      if (!video.paused) return;
+      api.sendPlayerState?.({ type: 'sync', time: video.currentTime });
+    };
+    const onPlay = () => api.sendPlayerState?.({ type: 'pause', time: video.currentTime });
+    const onPause = () => api.sendPlayerState?.({ type: 'sync', time: video.currentTime });
+    video.addEventListener('timeupdate', onTime);
+    video.addEventListener('play', onPlay);
+    video.addEventListener('pause', onPause);
+    return () => {
+      video.removeEventListener('timeupdate', onTime);
+      video.removeEventListener('play', onPlay);
+      video.removeEventListener('pause', onPause);
+    };
+  }, [miniOpen]);
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
@@ -429,7 +479,7 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
       }
       if (e.key === ' ' || e.key === 'k') { e.preventDefault(); togglePlay(); }
       if (e.key === 'f') toggleFullscreen();
-      if (e.key === 'p' || e.key === 'P') togglePip();
+      if (e.key === 'p' || e.key === 'P') { e.preventDefault(); openMiniPlayer(); }
       if (e.key === 'ArrowLeft') skip(-10);
       if (e.key === 'ArrowRight') skip(10);
       if (e.key === 'ArrowUp') { e.preventDefault(); adjustVolume(0.1); }
@@ -439,7 +489,7 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
     };
     document.addEventListener('keydown', handleKey);
     return () => document.removeEventListener('keydown', handleKey);
-  }, [showSettings, showLanguages, showSpeedMenu, showQualityMenu, handleClose, togglePlay, toggleFullscreen, resetHideTimer]);
+  }, [showSettings, showLanguages, showSpeedMenu, showQualityMenu, handleClose, togglePlay, toggleFullscreen, openMiniPlayer, resetHideTimer]);
 
   const handleProgressClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const video = videoRef.current;
@@ -662,15 +712,17 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
               )}
             </div>
 
-            <button
-              onClick={togglePip}
-              title="Janela flutuante (P)"
-              className={`p-2 rounded-full transition-all duration-200 text-white hover:scale-110 ${
-                isPip ? 'bg-accent' : 'bg-white/10 hover:bg-white/20'
-              }`}
-            >
-              <PictureInPicture2 size={20} />
-            </button>
+            {window.electronAPI?.openMini && (
+              <button
+                onClick={openMiniPlayer}
+                title="Mini-player (P)"
+                className={`p-2 rounded-full transition-all duration-200 text-white hover:scale-110 ${
+                  miniOpen ? 'bg-accent' : 'bg-white/10 hover:bg-white/20'
+                }`}
+              >
+                <AppWindow size={20} />
+              </button>
+            )}
 
             <button
               onClick={toggleFullscreen}

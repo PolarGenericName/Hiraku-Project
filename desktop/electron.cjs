@@ -14,6 +14,7 @@ const DISCORD_CLIENT_ID = '1547818333141868587';
 const SERVER_PORT = 3001;
 
 let mainWindow;
+let miniWindow = null;
 let rpc = null;
 let rpcReady = false;
 let discordReconnectTimer = null;
@@ -30,10 +31,22 @@ function isAppUrl(url) {
   return APP_ORIGINS.some((origin) => url === origin || url.startsWith(origin + '/') || url.startsWith(origin + '?'));
 }
 
+/** URL base do app (dev server ou servidor empacotado). */
+function appLoadUrl() {
+  return process.env.ELECTRON_DEV === '1' ? 'http://localhost:3000' : `http://127.0.0.1:${SERVER_PORT}`;
+}
+
 // ── IPC sender validation ────────────────────────────────────────────────────
+function senderWindow(event) {
+  if (mainWindow && event.sender === mainWindow.webContents) return mainWindow;
+  if (miniWindow && !miniWindow.isDestroyed() && event.sender === miniWindow.webContents) {
+    return miniWindow;
+  }
+  return null;
+}
+
 function isTrustedSender(event) {
-  if (!mainWindow) return false;
-  if (event.sender !== mainWindow.webContents) return false;
+  if (!senderWindow(event)) return false;
   const frame = event.senderFrame;
   if (!frame || frame !== event.sender.mainFrame) return false;
   return isAppUrl(frame.url || '');
@@ -247,9 +260,7 @@ function createWindow() {
     show: false,
   });
 
-  const devUrl = 'http://localhost:3000';
-  const prodUrl = `http://127.0.0.1:${SERVER_PORT}`;
-  const loadUrl = process.env.ELECTRON_DEV === '1' ? devUrl : prodUrl;
+  const loadUrl = appLoadUrl();
 
   console.log('[Electron] Loading:', loadUrl);
 
@@ -423,6 +434,89 @@ ipcMain.handle('verify-open', async (event, url) => {
   } catch (err) {
     console.error('[Verify] falha ao abrir janela:', err.message);
     return null;
+  }
+});
+
+// ── IPC: Mini-player (janela flutuante do player) ───────────────────────────
+// Toca o mesmo stream HLS do player principal numa janela própria, sempre no
+// topo. Sincronização: comandos do mini -> janela principal, estado da
+// principal -> mini (quem dá play num lado pausa o outro, sem áudio dobrado).
+
+ipcMain.handle('mini-open', async (event, payload) => {
+  if (!isTrustedSender(event)) return false;
+  if (!payload || typeof payload !== 'object') return false;
+  const url = typeof payload.url === 'string' ? payload.url : '';
+  // só caminho relativo do próprio app (o proxy valida o host de destino)
+  if (!url.startsWith('/') || url.startsWith('//')) return false;
+  const title = String(payload.title ?? 'Hiraku').slice(0, 200);
+  const time = Number.isFinite(payload.time) ? Math.max(0, payload.time) : 0;
+  const paused = payload.paused === true;
+
+  const target = new URL('/mini', appLoadUrl());
+  target.searchParams.set('url', url);
+  target.searchParams.set('title', title);
+  target.searchParams.set('t', String(time));
+  if (paused) target.searchParams.set('p', '1');
+
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.loadURL(target.toString());
+    miniWindow.show();
+    miniWindow.focus();
+    return true;
+  }
+
+  miniWindow = new BrowserWindow({
+    width: 480,
+    height: 300,
+    minWidth: 320,
+    minHeight: 180,
+    frame: false,
+    alwaysOnTop: true,
+    backgroundColor: '#000000',
+    icon: path.join(__dirname, '..', 'assets', 'logo.png'),
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      preload: path.join(__dirname, 'preload.cjs'),
+      // o mini continua a reprodução sozinho, como o player principal
+      autoplayPolicy: 'no-user-gesture-required',
+    },
+  });
+  miniWindow.setMenuBarVisibility(false);
+  // O título nativo nunca deve virar a URL da página
+  miniWindow.on('page-title-updated', (event) => event.preventDefault());
+  miniWindow.setTitle(title);
+  miniWindow.loadURL(target.toString());
+  miniWindow.on('closed', () => {
+    miniWindow = null;
+    if (mainWindow) mainWindow.webContents.send('mini-closed');
+  });
+  return true;
+});
+
+ipcMain.handle('mini-close', (event) => {
+  if (!isTrustedSender(event)) return;
+  if (miniWindow && !miniWindow.isDestroyed()) miniWindow.close();
+});
+
+ipcMain.on('mini-command', (event, cmd) => {
+  if (!isTrustedSender(event)) return;
+  if (!cmd || typeof cmd !== 'object') return;
+  // Voltar ao player: traz a janela principal para a frente antes do comando
+  if (cmd.type === 'restore' && mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+  if (mainWindow) mainWindow.webContents.send('mini-command', cmd);
+});
+
+ipcMain.on('player-state', (event, state) => {
+  if (!isTrustedSender(event)) return;
+  if (!state || typeof state !== 'object') return;
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.webContents.send('player-state', state);
   }
 });
 
