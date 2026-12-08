@@ -166,8 +166,9 @@ export default function Search() {
         setHasSearched(true);
         const data = await searchAniList(query.trim() || undefined, filters);
         if (requestId !== searchRequestIdRef.current) return;
-        // Busca exibida sem remover formatos/sequels: o usuário pediu esses títulos
-        let filtered = data;
+        // Remove temporadas/continuações quando a obra-base também aparece
+        // (a API do provider já agrupa as temporadas num único entry)
+        let filtered = filterSeasonDuplicates(data);
 
         // Query fora do índice do AniList (ex.: título PT-BR): ponte via provedor
         if (filtered.length === 0 && query.trim()) {

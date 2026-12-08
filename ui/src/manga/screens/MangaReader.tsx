@@ -127,6 +127,9 @@ export default function MangaReader() {
   const zoomHideTimer = useRef<number | null>(null);
   /** Arraste ativo no modo paged (renderiza as páginas vizinhas do spread) */
   const [dragging, setDragging] = useState(false);
+  /** Deslocamento (px) da página quando em zoom (>1) no modo paged */
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const panRef = useRef<{ startX: number; startY: number; baseX: number; baseY: number; x?: number; y?: number } | null>(null);
   /** Proporção (larg/alt) da última página carregada — reserva o espaço da
    *  próxima para não "nascer pequena e expandir" no load */
   const pageRatio = useRef<number | null>(null);
@@ -166,6 +169,7 @@ export default function MangaReader() {
     setIndex(0);
     setZoom(1);
     zoomRef.current = 1;
+    setPan({ x: 0, y: 0 });
     setDragging(false);
     setResumeIndex(null);
     pageRefs.current = [];
@@ -393,6 +397,26 @@ export default function MangaReader() {
     });
   }
 
+  // Reset/clamp do pan quando o zoom muda (zoom 1 = centralizado) e ao
+  // trocar de página: evita a página ficar deslocada após desfazer o zoom.
+  useEffect(() => {
+    if (zoom <= 1) {
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+    const el = wrapperRef.current;
+    const maxX = el ? ((zoom - 1) * el.offsetWidth) / 2 : 0;
+    const maxY = el ? ((zoom - 1) * el.offsetHeight) / 2 : 0;
+    setPan((p) => ({
+      x: Math.max(-maxX, Math.min(maxX, p.x)),
+      y: Math.max(-maxY, Math.min(maxY, p.y)),
+    }));
+  }, [zoom]);
+
+  useEffect(() => {
+    setPan({ x: 0, y: 0 });
+  }, [index]);
+
   // ── Tela cheia ────────────────────────────────────────────────────────────
   useEffect(() => {
     const onFullscreenChange = () => setIsFullscreen(!!document.fullscreenElement);
@@ -482,6 +506,7 @@ export default function MangaReader() {
 
   function changeMode(next: ReadingMode) {
     setMode(next);
+    setPan({ x: 0, y: 0 });
     setPanel(null);
     saveReaderSettings({ ...getReaderSettings(), mode: next });
   }
@@ -506,10 +531,18 @@ export default function MangaReader() {
       window.clearTimeout(dragEndTimer.current);
       dragEndTimer.current = null;
     }
+    const el = wrapperRef.current;
+    if (zoomRef.current > 1) {
+      // modo pan: segura e move a página ampliada (sem trocar de página)
+      panRef.current = { startX: e.clientX, startY: e.clientY, baseX: pan.x, baseY: pan.y };
+      setDragging(true);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      if (el) el.style.transition = 'none';
+      return;
+    }
     dragRef.current = { startX: e.clientX, dx: 0 };
     setDragging(true);
     e.currentTarget.setPointerCapture(e.pointerId);
-    const el = wrapperRef.current;
     if (el) {
       el.style.transition = 'none';
       el.style.transform = `translateX(0px) scale(${zoomRef.current})`;
@@ -517,8 +550,20 @@ export default function MangaReader() {
   }
 
   function onDragMove(e: React.PointerEvent<HTMLDivElement>) {
-    const drag = dragRef.current;
     const el = wrapperRef.current;
+    const panDrag = panRef.current;
+    if (panDrag && el) {
+      const dx = e.clientX - panDrag.startX;
+      const dy = e.clientY - panDrag.startY;
+      const maxX = ((zoomRef.current - 1) * el.offsetWidth) / 2;
+      const maxY = ((zoomRef.current - 1) * el.offsetHeight) / 2;
+      const nx = Math.max(-maxX, Math.min(maxX, panDrag.baseX + dx));
+      const ny = Math.max(-maxY, Math.min(maxY, panDrag.baseY + dy));
+      el.style.transform = `translate(${nx}px, ${ny}px) scale(${zoomRef.current})`;
+      panRef.current = { ...panDrag, x: nx, y: ny };
+      return;
+    }
+    const drag = dragRef.current;
     if (!drag || !el) return;
     drag.dx = e.clientX - drag.startX;
     // sem setState = fluido; o scale acompanha (o React só re-renderiza fora do drag)
@@ -533,8 +578,19 @@ export default function MangaReader() {
   }
 
   function onDragEnd(e: React.PointerEvent<HTMLDivElement>) {
-    const drag = dragRef.current;
     const el = wrapperRef.current;
+    const panDrag = panRef.current;
+    panRef.current = null;
+    if (panDrag && el) {
+      const finalX = panDrag.x ?? panDrag.baseX;
+      const finalY = panDrag.y ?? panDrag.baseY;
+      setPan({ x: finalX, y: finalY });
+      el.style.transition = 'none';
+      el.style.transform = `translate(${finalX}px, ${finalY}px) scale(${zoomRef.current})`;
+      setDragging(false);
+      return;
+    }
+    const drag = dragRef.current;
     dragRef.current = null;
     if (!drag || !el) return;
 
@@ -574,6 +630,14 @@ export default function MangaReader() {
 
   function cancelDrag() {
     const el = wrapperRef.current;
+    const panDrag = panRef.current;
+    panRef.current = null;
+    if (panDrag && el) {
+      el.style.transition = 'transform 0.2s ease';
+      el.style.transform = `translate(${pan.x}px, ${pan.y}px) scale(${zoomRef.current})`;
+      scheduleDragEnd(() => setDragging(false), 210);
+      return;
+    }
     dragRef.current = null;
     if (el) {
       el.style.transition = 'transform 0.2s ease';
@@ -754,7 +818,7 @@ export default function MangaReader() {
                 className={`relative flex items-center h-full max-w-full ${
                   dragging ? 'cursor-grabbing' : 'cursor-grab'
                 }`}
-                style={{ transform: `scale(${zoom})` }}
+                style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
               >
                 <img
                   key={pages[index].index}
@@ -772,7 +836,7 @@ export default function MangaReader() {
                 />
                 {/* Vizinhas: partem do outro canto da tela (vão preto de
                     40vw) e centralizam quando a atual sai */}
-                {dragging && pages[index - 1] && (
+                {dragging && zoom <= 1 && pages[index - 1] && (
                   <img
                     src={pages[index - 1].imageUrl}
                     alt={`Página ${index}`}
@@ -785,7 +849,7 @@ export default function MangaReader() {
                     }}
                   />
                 )}
-                {dragging && pages[index + 1] && (
+                {dragging && zoom <= 1 && pages[index + 1] && (
                   <img
                     src={pages[index + 1].imageUrl}
                     alt={`Página ${index + 2}`}

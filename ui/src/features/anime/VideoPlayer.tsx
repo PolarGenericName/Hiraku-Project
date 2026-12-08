@@ -3,7 +3,7 @@ import Hls from 'hls.js';
 import {
   X, Play, Pause, Volume2, VolumeX, Volume1,
   Maximize, Minimize, Settings, SkipForward, SkipBack,
-  Languages, Gauge, Zap
+  Languages, Gauge, Zap, PictureInPicture2
 } from 'lucide-react';
 import type { EpisodeStream } from '@/providers/types';
 import { saveEpisodeProgress, getResumeTime } from '@/shared/lib/watchProgress';
@@ -44,6 +44,7 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPip, setIsPip] = useState(false);
   const [showControls, setShowControls] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
   const [showLanguages, setShowLanguages] = useState(false);
@@ -313,6 +314,19 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
   }, []);
 
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const onEnter = () => setIsPip(true);
+    const onLeave = () => setIsPip(false);
+    video.addEventListener('enterpictureinpicture', onEnter);
+    video.addEventListener('leavepictureinpicture', onLeave);
+    return () => {
+      video.removeEventListener('enterpictureinpicture', onEnter);
+      video.removeEventListener('leavepictureinpicture', onLeave);
+    };
+  }, []);
+
   const resetHideTimer = useCallback(() => {
     setShowControls(true);
     if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
@@ -354,6 +368,17 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
     }
   }, []);
 
+  const togglePip = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (!document.pictureInPictureEnabled) return;
+    if (document.pictureInPictureElement) {
+      document.exitPictureInPicture().catch(() => {});
+    } else {
+      video.requestPictureInPicture().catch(() => {});
+    }
+  }, []);
+
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -376,6 +401,7 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
       }
       if (e.key === ' ' || e.key === 'k') { e.preventDefault(); togglePlay(); }
       if (e.key === 'f') toggleFullscreen();
+      if (e.key === 'p' || e.key === 'P') togglePip();
       if (e.key === 'ArrowLeft') skip(-10);
       if (e.key === 'ArrowRight') skip(10);
       if (e.key === 'ArrowUp') { e.preventDefault(); adjustVolume(0.1); }
@@ -607,6 +633,16 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
                 </div>
               )}
             </div>
+
+            <button
+              onClick={togglePip}
+              title="Janela flutuante (P)"
+              className={`p-2 rounded-full transition-all duration-200 text-white hover:scale-110 ${
+                isPip ? 'bg-accent' : 'bg-white/10 hover:bg-white/20'
+              }`}
+            >
+              <PictureInPicture2 size={20} />
+            </button>
 
             <button
               onClick={toggleFullscreen}

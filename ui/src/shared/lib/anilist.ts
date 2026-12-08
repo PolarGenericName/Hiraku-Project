@@ -360,18 +360,31 @@ export function filterSeasonDuplicates(media: AniListMedia[]): AniListMedia[] {
   // e.g. "BLEACH: Sennen Kessen-hen - Kashin-tan"
   const courPattern = /:.*\s-\s/;
 
-  return media.filter((item) => {
+  const norm = (t: string) =>
+    t.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+
+  const normalized = media.map((m) => norm(m.title?.romaji || m.title?.english || ''));
+
+  return media.filter((item, idx) => {
     const titleRomaji = item.title?.romaji || '';
     const titleEnglish = item.title?.english || '';
 
-    // Filter by title patterns (seasons, parts, courts)
-    if (seasonPattern.test(titleRomaji) || seasonPattern.test(titleEnglish)) {
-      return false;
-    }
+    const isSeasonOrCour =
+      seasonPattern.test(titleRomaji) ||
+      seasonPattern.test(titleEnglish) ||
+      courPattern.test(titleRomaji) ||
+      courPattern.test(titleEnglish);
 
-    // Filter cour continuations (": Subtitle - Name" pattern)
-    if (courPattern.test(titleRomaji) || courPattern.test(titleEnglish)) {
-      return false;
+    // Só remove temporada/continuação quando a obra-base também está na lista:
+    // assim um título isolado (ex.: "Cyberpunk: Edgerunners") nunca é escondido
+    // por engano, mas "Dandadan Season 2" some se "Dandadan" aparecer junto.
+    if (isSeasonOrCour) {
+      const norm = normalized[idx];
+      const hasBase = normalized.some((t, i) => {
+        if (i === idx || !t || !norm) return false;
+        return norm.startsWith(t + ' ') || norm.startsWith(t + ':');
+      });
+      if (hasBase) return false;
     }
 
     // Filter specials, OVAs, ONAs — rarely standalone anime
