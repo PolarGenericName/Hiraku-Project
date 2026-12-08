@@ -327,6 +327,34 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
     };
   }, []);
 
+  // Metadados da mídia: a janela flutuante (PiP) mostra o nome do episódio
+  // como título (e o anime como artista) em vez da URL de origem.
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
+    const episodeLabel = `T${stream.season} E${stream.number}`;
+    const episodeName = stream.title?.trim();
+    const artwork: MediaImage[] = animeCover
+      ? [{ src: animeCover, sizes: '512x512', type: 'image/jpeg' }]
+      : [];
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: episodeName || episodeLabel,
+        artist: animeTitle || 'Hiraku',
+        album: 'Hiraku',
+        artwork,
+      });
+    } catch {
+      /* MediaMetadata indisponível */
+    }
+    return () => {
+      try {
+        navigator.mediaSession.metadata = null;
+      } catch {
+        /* ignora */
+      }
+    };
+  }, [animeTitle, animeCover, stream.season, stream.number, stream.title]);
+
   const resetHideTimer = useCallback(() => {
     setShowControls(true);
     if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
