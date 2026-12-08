@@ -4,7 +4,7 @@
 
 # Hiraku
 
-[![Version](https://img.shields.io/badge/version-1.0.4-purple)](https://github.com/PolarGenericName/Hiraku-Project/releases)
+[![Version](https://img.shields.io/badge/version-1.0.5-purple)](https://github.com/PolarGenericName/Hiraku-Project/releases)
 
 [Características](#características) • [Download](#download) • [Atalhos](#atalhos-do-player) • [Screenshots](#screenshots) • [Licença](#licença)
 
@@ -40,12 +40,12 @@ Escolha a versão para o seu sistema operacional:
 
 ### Windows
 
-[![Windows x64](https://img.shields.io/badge/Windows_x64-download-purple?style=for-the-badge)](https://github.com/PolarGenericName/Hiraku-Project/releases/download/v1.0.4/Hiraku-Setup-1.0.4-x64.exe)
-[![Windows ARM64](https://img.shields.io/badge/Windows_ARM64-download-purple?style=for-the-badge)](https://github.com/PolarGenericName/Hiraku-Project/releases/download/v1.0.4/Hiraku-Setup-1.0.4-arm64.exe)
+[![Windows x64](https://img.shields.io/badge/Windows_x64-download-purple?style=for-the-badge)](https://github.com/PolarGenericName/Hiraku-Project/releases/download/v1.0.5/Hiraku-Setup-1.0.5-x64.exe)
+[![Windows ARM64](https://img.shields.io/badge/Windows_ARM64-download-purple?style=for-the-badge)](https://github.com/PolarGenericName/Hiraku-Project/releases/download/v1.0.5/Hiraku-Setup-1.0.5-arm64.exe)
 
 ### Linux
 
-[![Linux x64](https://img.shields.io/badge/Linux_x64-download-orange?style=for-the-badge)](https://github.com/PolarGenericName/Hiraku-Project/releases/download/v1.0.4/Hiraku-1.0.4-linux-x64.tar.gz)
+[![Linux x64](https://img.shields.io/badge/Linux_x64-download-orange?style=for-the-badge)](https://github.com/PolarGenericName/Hiraku-Project/releases/download/v1.0.5/Hiraku-1.0.5-linux-x64.tar.gz)
 
 > **Nota:** A versão Linux é experimental.
 
