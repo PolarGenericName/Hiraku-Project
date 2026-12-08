@@ -133,7 +133,7 @@ export default function Search() {
         }
 
         // Filter to only ones with cover images and remove season duplicates
-        const withImages = filterSeasonDuplicates(combined).filter((a) => a.coverImage?.large);
+        const withImages = filterSeasonDuplicates(combined, { keepStandalone: true }).filter((a) => a.coverImage?.large);
         setDefaultAnimes(withImages);
       } catch (err) {
         console.error('Error loading default animes:', err);
@@ -168,7 +168,7 @@ export default function Search() {
         if (requestId !== searchRequestIdRef.current) return;
         // Remove temporadas/continuações quando a obra-base também aparece
         // (a API do provider já agrupa as temporadas num único entry)
-        let filtered = filterSeasonDuplicates(data);
+        let filtered = filterSeasonDuplicates(data, { keepStandalone: true });
 
         // Query fora do índice do AniList (ex.: título PT-BR): ponte via provedor
         if (filtered.length === 0 && query.trim()) {

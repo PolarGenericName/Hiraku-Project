@@ -348,11 +348,24 @@ export function anilistToAnimeResult(media: AniListMedia) {
   };
 }
 
+/** Opções do filtro de temporadas/duplicatas. */
+export interface SeasonFilterOptions {
+  /**
+   * Modo busca: mantém entradas que não têm obra-base na lista (ex.:
+   * "Cyberpunk: Edgerunners", que é ONA) em vez de removê-las por heurística.
+   * Nas vitrines (Home, hero, top 10) o padrão estrito continua.
+   */
+  keepStandalone?: boolean;
+}
+
 /**
  * Filtra duplicatas e entradas indesejadas do AniList.
  * Remove seasons, partes, courts, arcos e especiais.
  */
-export function filterSeasonDuplicates(media: AniListMedia[]): AniListMedia[] {
+export function filterSeasonDuplicates(
+  media: AniListMedia[],
+  options: SeasonFilterOptions = {},
+): AniListMedia[] {
   // Match "Season X", "2nd/3rd/etc Season", "Part X", "Cour X"
   const seasonPattern = /^Season\s+\d|Season\s+\d|2nd|3rd|4th|5th|6th|7th|Part\s*\d+|Cour\s*\d+/i;
 
@@ -375,22 +388,25 @@ export function filterSeasonDuplicates(media: AniListMedia[]): AniListMedia[] {
       courPattern.test(titleRomaji) ||
       courPattern.test(titleEnglish);
 
-    // Só remove temporada/continuação quando a obra-base também está na lista:
-    // assim um título isolado (ex.: "Cyberpunk: Edgerunners") nunca é escondido
-    // por engano, mas "Dandadan Season 2" some se "Dandadan" aparecer junto.
+    // Vitrine: temporada/continuação sai sempre. Busca: só sai quando a
+    // obra-base também está na lista ("Dandadan Season 2" some se "Dandadan"
+    // aparecer junto), preservando títulos isolados.
     if (isSeasonOrCour) {
+      if (!options.keepStandalone) return false;
       const norm = normalized[idx];
       const hasBase = normalized.some((t, i) => {
         if (i === idx || !t || !norm) return false;
-        return norm.startsWith(t + ' ') || norm.startsWith(t + ':');
+        return norm.startsWith(t + ' ');
       });
       if (hasBase) return false;
     }
 
-    // Filter specials, OVAs, ONAs — rarely standalone anime
+    // Specials/OVAs/ONAs: na vitrine saem sempre; na busca só os curtos
+    // (trailers, extras) saem, séries completas como Edgerunners ficam.
     const format = (item.format || '').toUpperCase();
-    if (format === 'SPECIAL' || format === 'OVA' || format === 'ONA' || format === 'MUSIC') {
-      return false;
+    if (format === 'MUSIC') return false;
+    if (format === 'SPECIAL' || format === 'OVA' || format === 'ONA') {
+      if (!options.keepStandalone || !item.episodes || item.episodes <= 3) return false;
     }
 
     // Filter TV entries with very few episodes (likely arc/special episodes)

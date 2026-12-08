@@ -45,7 +45,7 @@ export default function FilterPage({ format, title }: FilterPageProps) {
         if (genre) filters.genre = genre;
         
         const data = await searchAniList(undefined, filters, 1, 30);
-        const filtered = filterSeasonDuplicates(data);
+        const filtered = filterSeasonDuplicates(data, { keepStandalone: true });
         setResults(filtered);
 
         // Check availability on the streaming provider
