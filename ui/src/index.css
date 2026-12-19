@@ -451,6 +451,12 @@ html::-webkit-scrollbar-thumb:hover {
   /* base cinza do duotone (o tom roxo vem do ::after com blend) */
   filter: grayscale(1) brightness(0.72) contrast(1.06);
 }
+/* Telas wide (≥~2350px, todo 21:9): as 14 páginas de mangá da metade da
+   faixa não cobrem a viewport e sobra fundo preto durante o trem — estica o
+   mínimo de cada card para metade da faixa sempre cobrir a tela inteira. */
+.train-ltr .train-card {
+  min-width: calc(100vw / 14);
+}
 
 /* Fade-through entre telas (200ms, estilo Mihon) — só opacidade para
    não criar contexto de transformação (afetaria o leitor fixed) */

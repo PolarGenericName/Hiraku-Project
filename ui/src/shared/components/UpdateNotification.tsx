@@ -6,6 +6,52 @@ const isElectron = typeof window !== 'undefined' && !!window.electronAPI;
 
 type UpdateStatus = 'idle' | 'checking' | 'available' | 'downloaded' | 'error';
 
+type NoteBlock = { title: string; items: string[] };
+
+/** Interpreta as release notes (HTML ou markdown) em seções com itens. */
+function parseReleaseNotes(raw: string): NoteBlock[] | null {
+  if (!raw || !raw.trim()) return null;
+  const blocks: NoteBlock[] = [];
+  let current: NoteBlock | null = null;
+
+  const startBlock = (title: string) => {
+    current = { title: title.trim(), items: [] };
+    blocks.push(current);
+  };
+
+  const addItem = (text: string) => {
+    const clean = text.replace(/<[^>]*>/g, '').trim();
+    if (!clean) return;
+    if (!current) startBlock('');
+    current!.items.push(clean);
+  };
+
+  const isHtml = /<[a-z/][^>]*>/i.test(raw);
+  if (isHtml) {
+    const doc = new DOMParser().parseFromString(raw, 'text/html');
+    for (const el of Array.from(doc.body.children)) {
+      const tag = el.tagName.toLowerCase();
+      if (/^h[1-6]$/.test(tag)) startBlock(el.textContent || '');
+      else if (tag === 'ul' || tag === 'ol') {
+        for (const li of Array.from(el.querySelectorAll('li'))) addItem(li.textContent || '');
+      } else addItem(el.textContent || '');
+    }
+  } else {
+    for (const line of raw.split(/\r?\n/)) {
+      const heading = line.match(/^#{1,6}\s+(.*)$/);
+      if (heading) {
+        startBlock(heading[1].replace(/[*`]/g, ''));
+      } else {
+        const bullet = line.match(/^\s*[-*+]\s+(.*)$/);
+        addItem((bullet ? bullet[1] : line).replace(/[*`]/g, ''));
+      }
+    }
+  }
+
+  const nonEmpty = blocks.filter((b) => b.title || b.items.length > 0);
+  return nonEmpty.length > 0 ? nonEmpty : null;
+}
+
 function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 MB';
   const mb = bytes / (1024 * 1024);
@@ -156,6 +202,7 @@ export default function UpdateNotification() {
   }
 
   if (status === 'available' && updateInfo) {
+    const noteBlocks = parseReleaseNotes(updateInfo.releaseNotes || '');
     return (
       <div className="fixed bottom-4 right-4 z-[200] w-96 bg-gray-900/95 backdrop-blur-xl border border-white/10 rounded-xl shadow-2xl animate-in slide-in-from-bottom-5">
         <div className="p-4">
@@ -185,8 +232,31 @@ export default function UpdateNotification() {
             )}
           </div>
 
-          {!isDownloading && updateInfo.releaseNotes && (
-            <div className="mb-3 p-2 bg-white/5 rounded-lg max-h-24 overflow-y-auto">
+          {!isDownloading && updateInfo.releaseNotes && noteBlocks && (
+            <div className="mb-3 p-2 bg-white/5 rounded-lg max-h-32 overflow-y-auto space-y-2">
+              {noteBlocks.map((block, i) => (
+                <div key={i}>
+                  {block.title && (
+                    <p className="text-[11px] font-semibold text-purple-300 uppercase tracking-wider mb-1">
+                      {block.title}
+                    </p>
+                  )}
+                  {block.items.length > 0 && (
+                    <ul className="space-y-0.5">
+                      {block.items.map((item, j) => (
+                        <li key={j} className="text-xs text-gray-300 flex gap-1.5">
+                          <span className="text-purple-400 shrink-0">•</span>
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {!isDownloading && updateInfo.releaseNotes && !noteBlocks && (
+            <div className="mb-3 p-2 bg-white/5 rounded-lg max-h-32 overflow-y-auto">
               <p className="text-xs text-gray-300 whitespace-pre-wrap">{updateInfo.releaseNotes.replace(/<[^>]*>/g, '')}</p>
             </div>
           )}

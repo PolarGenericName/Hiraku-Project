@@ -8,6 +8,13 @@ import ModeLever from "@/manga/components/ModeLever";
 import { useMangaStore } from "@/manga/hooks";
 import { getUpdates, markAllUpdatesRead } from "@/manga/storage";
 import { getDiscordPresence, isMangaLocation, setAppMode } from "@/shared/lib/prefs";
+import {
+  ZOOM_EVENT,
+  ZOOM_LEVELS,
+  applyAppZoom,
+  getAppZoom,
+  setAppZoom,
+} from "@/shared/lib/prefs";
 import { initAutoBackup } from "@/shared/lib/backup";
 import { toast } from "sonner";
 
@@ -77,6 +84,28 @@ export default function Layout({ children }: LayoutProps) {
     window.electronAPI?.setDiscordEnabled(getDiscordPresence());
   }, []);
 
+  // Zoom da tela: aplica o nível salvo e reage a mudanças das Configurações
+  useEffect(() => {
+    applyAppZoom();
+    window.addEventListener(ZOOM_EVENT, applyAppZoom);
+    return () => window.removeEventListener(ZOOM_EVENT, applyAppZoom);
+  }, []);
+
+  // Atalhos de zoom: Ctrl+= / Ctrl+- sobem e descem, Ctrl+0 volta ao padrão
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      if (e.key !== '+' && e.key !== '=' && e.key !== '-' && e.key !== '_' && e.key !== '0') return;
+      e.preventDefault();
+      const idx = Math.max(0, ZOOM_LEVELS.indexOf(getAppZoom()));
+      if (e.key === '0') setAppZoom(1);
+      else if (e.key === '-' || e.key === '_') setAppZoom(ZOOM_LEVELS[Math.max(0, idx - 1)]);
+      else setAppZoom(ZOOM_LEVELS[Math.min(ZOOM_LEVELS.length - 1, idx + 1)]);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   // Scroll to top on route change
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -130,7 +159,7 @@ export default function Layout({ children }: LayoutProps) {
             : "bg-gradient-to-b from-black/80 to-transparent"
         }`}
       >
-        <div className="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between">
+        <div className="max-w-[1600px] mx-auto px-6 h-20 flex items-center justify-between">
           <div className="flex items-center gap-6 min-w-0">
             <Link
               href={isManga ? "/manga" : "/"}
@@ -309,7 +338,12 @@ export default function Layout({ children }: LayoutProps) {
       {/* Header fade effect */}
       <div className={`fixed left-0 right-0 h-16 bg-gradient-to-b from-black to-transparent z-40 pointer-events-none ${isElectron ? 'top-28' : 'top-20'}`} />
 
-      <main className={`w-full ${isElectron ? 'pt-28' : 'pt-20'}`}>
+      {/* Container de conteúdo: em telas largas (até 21:9) o app é contido em
+          1600px centralizados para os grids não virarem cards gigantes. O
+          reader e o player usam posicionamento fixed e ficam de fora. */}
+      <main
+        className={`w-full max-w-[1600px] mx-auto ${isElectron ? 'pt-28' : 'pt-20'}`}
+      >
         {children}
       </main>
       <UpdateNotification />

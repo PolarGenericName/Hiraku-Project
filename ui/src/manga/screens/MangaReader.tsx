@@ -89,17 +89,19 @@ function RailButton({
 let pendingStartPage: number | null = null;
 
 /**
- * /api/ext/image?url=<encoded> → URL original do CDN. O Discord bloqueia
+ * /api/<serviço>/image?url=<encoded> → URL original do CDN. O Discord bloqueia
  * assets de 127.0.0.1 (renderiza ícone de interrogação), e os CDNs de
- * mangá servem as imagens sem checagem de hotlink.
+ * mangá servem as imagens sem checagem de hotlink (testado sem User-Agent,
+ * que é como o Discord busca).
  */
 function originalCoverUrl(cover?: string): string | null {
   if (!cover) return null;
   if (cover.startsWith('http')) return cover;
-  const match = /^\/api\/ext\/image\?url=(.+)$/.exec(cover);
+  const match = /^\/api\/[^/?]+\/image\?url=(.+)$/.exec(cover);
   if (!match) return null;
   try {
-    return decodeURIComponent(match[1]);
+    const decoded = decodeURIComponent(match[1]);
+    return decoded.startsWith('http') ? decoded : null;
   } catch {
     return null;
   }

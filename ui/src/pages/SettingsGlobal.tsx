@@ -20,6 +20,7 @@ import {
   Tv,
   Upload,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -63,6 +64,9 @@ import {
   isRememberModeEnabled,
   setRememberModeEnabled,
   resetAppPreferences,
+  getAppZoom,
+  setAppZoom,
+  ZOOM_LEVELS,
 } from '@/shared/lib/prefs';
 import { useConfirm } from '@/shared/components/ConfirmDialog';
 import {
@@ -140,6 +144,7 @@ function formatWhen(ts: number): string {
 export default function SettingsGlobal() {
   const [settings, setSettings] = useState(getReaderSettings);
   const [discordPresence, setDiscord] = useState(getDiscordPresence);
+  const [zoomLevel, setZoomLevel] = useState(getAppZoom);
   const { confirm, dialog } = useConfirm();
 
   // Vídeo / monitoramento / comportamento
@@ -498,6 +503,50 @@ export default function SettingsGlobal() {
               label="Presença no Discord"
             />
           </div>
+          {typeof window !== 'undefined' && !!window.electronAPI && (
+            <div className="flex items-center justify-between p-4 rounded-xl bg-white/[0.03] border border-white/10">
+              <div className="flex items-center gap-3 min-w-0">
+                <ZoomIn size={17} className="text-gray-400" />
+                <div className="min-w-0">
+                  <p className="text-sm text-gray-300">Zoom da tela</p>
+                  <p className="text-xs text-gray-500">
+                    Deixe a interface maior em monitores grandes (atalhos Ctrl + e Ctrl -)
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  aria-label="Diminuir zoom"
+                  onClick={() => {
+                    const idx = Math.max(0, ZOOM_LEVELS.indexOf(zoomLevel));
+                    const next = ZOOM_LEVELS[Math.max(0, idx - 1)];
+                    setAppZoom(next);
+                    setZoomLevel(next);
+                  }}
+                  className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  -
+                </button>
+                <span className="w-14 text-center text-sm text-gray-300 tabular-nums">
+                  {Math.round(zoomLevel * 100)}%
+                </span>
+                <button
+                  type="button"
+                  aria-label="Aumentar zoom"
+                  onClick={() => {
+                    const idx = Math.max(0, ZOOM_LEVELS.indexOf(zoomLevel));
+                    const next = ZOOM_LEVELS[Math.min(ZOOM_LEVELS.length - 1, idx + 1)];
+                    setAppZoom(next);
+                    setZoomLevel(next);
+                  }}
+                  className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+          )}
           <ToggleRow
             label="Verificar atualizações ao iniciar"
             checked={autoUpdate}

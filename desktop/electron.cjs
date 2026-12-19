@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session, dialog, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, session, dialog, safeStorage, screen } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
@@ -442,6 +442,53 @@ ipcMain.handle('verify-open', async (event, url) => {
 // topo. Sincronização: comandos do mini -> janela principal, estado da
 // principal -> mini (quem dá play num lado pausa o outro, sem áudio dobrado).
 
+// ── Mini-player: lembrar posição/tamanho entre sessões ──────────────────────
+function miniBoundsFile() {
+  return path.join(app.getPath('userData'), 'mini-bounds.json');
+}
+
+function loadMiniBounds() {
+  try {
+    const b = JSON.parse(fs.readFileSync(miniBoundsFile(), 'utf8'));
+    const valid =
+      b &&
+      Number.isInteger(b.x) &&
+      Number.isInteger(b.y) &&
+      Number.isInteger(b.width) &&
+      Number.isInteger(b.height) &&
+      b.width >= 320 &&
+      b.height >= 180;
+    if (!valid) return null;
+    // só aceita se a janela ficar ao menos parcialmente visível em algum monitor
+    const visible = screen.getAllDisplays().some((d) => {
+      const a = d.workArea;
+      return (
+        b.x < a.x + a.width && b.x + b.width > a.x && b.y < a.y + a.height && b.y + b.height > a.y
+      );
+    });
+    return visible ? b : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveMiniBounds(b) {
+  try {
+    fs.writeFileSync(miniBoundsFile(), JSON.stringify(b));
+  } catch {
+    // sem permissão de escrita: apenas não persiste a posição
+  }
+}
+
+let miniBoundsTimer = null;
+function persistMiniBounds() {
+  if (!miniWindow || miniWindow.isDestroyed()) return;
+  if (miniBoundsTimer) clearTimeout(miniBoundsTimer);
+  miniBoundsTimer = setTimeout(() => {
+    if (miniWindow && !miniWindow.isDestroyed()) saveMiniBounds(miniWindow.getBounds());
+  }, 400);
+}
+
 ipcMain.handle('mini-open', async (event, payload) => {
   if (!isTrustedSender(event)) return false;
   if (!payload || typeof payload !== 'object') return false;
@@ -465,9 +512,11 @@ ipcMain.handle('mini-open', async (event, payload) => {
     return true;
   }
 
+  const savedBounds = loadMiniBounds();
   miniWindow = new BrowserWindow({
-    width: 480,
-    height: 300,
+    width: savedBounds ? savedBounds.width : 480,
+    height: savedBounds ? savedBounds.height : 300,
+    ...(savedBounds ? { x: savedBounds.x, y: savedBounds.y } : {}),
     minWidth: 320,
     minHeight: 180,
     frame: false,
@@ -488,7 +537,21 @@ ipcMain.handle('mini-open', async (event, payload) => {
   miniWindow.on('page-title-updated', (event) => event.preventDefault());
   miniWindow.setTitle(title);
   miniWindow.loadURL(target.toString());
+  miniWindow.on('moved', persistMiniBounds);
+  miniWindow.on('resized', persistMiniBounds);
+  miniWindow.on('close', () => {
+    // grava imediatamente uma mudança pendente antes da janela destruir
+    if (miniBoundsTimer) {
+      clearTimeout(miniBoundsTimer);
+      miniBoundsTimer = null;
+      if (!miniWindow.isDestroyed()) saveMiniBounds(miniWindow.getBounds());
+    }
+  });
   miniWindow.on('closed', () => {
+    if (miniBoundsTimer) {
+      clearTimeout(miniBoundsTimer);
+      miniBoundsTimer = null;
+    }
     miniWindow = null;
     if (mainWindow) mainWindow.webContents.send('mini-closed');
   });
@@ -518,6 +581,121 @@ ipcMain.on('player-state', (event, state) => {
   if (miniWindow && !miniWindow.isDestroyed()) {
     miniWindow.webContents.send('player-state', state);
   }
+});
+
+// ── MangaFire: extração das chaves de assinatura ─────────────────────────────
+// A API da MangaFire é assinada com HMAC periódico cujas chaves só existem
+// executando o script polyfill do site num browser de verdade (o mesmo
+// procedimento do upstream: hook no SubtleCrypto + sign de amostra). Uma
+// janela oculta roda o procedimento e o resultado fica em cache; o renderer
+// pede via IPC e assina as requisições.
+const MANGAFIRE_ORIGIN = 'https://mangafire.to';
+const MANGAFIRE_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+// Instalado antes de qualquer script da página (CDP) para capturar as chaves
+// no momento em que o polyfill as importa.
+const MF_HOOK_SOURCE = `
+  window.__mfKeys = {};
+  (() => {
+    const orig = SubtleCrypto.prototype.importKey;
+    SubtleCrypto.prototype.importKey = function (format, key, algorithm) {
+      try {
+        const name = algorithm && algorithm.name ? algorithm.name : String(algorithm);
+        let bytes = null;
+        if (key instanceof ArrayBuffer) bytes = new Uint8Array(key);
+        else if (ArrayBuffer.isView(key)) bytes = new Uint8Array(key.buffer, key.byteOffset, key.byteLength);
+        if (bytes && (name === 'HMAC' || name === 'AES-GCM')) {
+          window.__mfKeys[name] = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        }
+      } catch {}
+      return orig.apply(this, arguments);
+    };
+  })();
+`;
+
+function mfSignSource(scriptUrl) {
+  return `(async () => {
+    const site = await import(${JSON.stringify(scriptUrl)});
+    const sign = Object.values(site).find((v) => typeof v === 'function' && v.length === 2);
+    if (!sign) throw new Error('sign nao encontrada');
+    const res = await sign({ url: ${JSON.stringify(MANGAFIRE_ORIGIN + '/api/v2/me')} }, (config) => config.url);
+    const url = typeof res === 'string' ? res : res && res.url;
+    if (!url) throw new Error('sign sem url');
+    const prefix = new URL(url, ${JSON.stringify(MANGAFIRE_ORIGIN)}).searchParams.get('vrf').split('.')[0];
+    const hmac = window.__mfKeys && window.__mfKeys['HMAC'];
+    const aes = window.__mfKeys && window.__mfKeys['AES-GCM'];
+    if (!prefix || !hmac || !aes) throw new Error('chaves incompletas');
+    return { prefix, hmac, aes };
+  })()`;
+}
+
+let mangaFireKeys = null;
+let mangaFireKeysPromise = null;
+
+async function extractMangaFireKeys() {
+  const homeRes = await fetch(`${MANGAFIRE_ORIGIN}/`, {
+    headers: { 'User-Agent': MANGAFIRE_UA, Accept: 'text/html' },
+  });
+  if (!homeRes.ok) throw new Error(`MangaFire home: HTTP ${homeRes.status}`);
+  const html = await homeRes.text();
+  const match = html.match(/https:[^"]+\/polyfill-[^"]+\.js/);
+  if (!match) throw new Error('MangaFire: script polyfill nao encontrado');
+
+  const win = new BrowserWindow({
+    show: false,
+    width: 800,
+    height: 600,
+    webPreferences: { contextIsolation: true },
+  });
+  try {
+    const wc = win.webContents;
+    // Cria o renderer primeiro (about:blank) — o debugger não anexa em webContents sem página
+    await win.loadURL('about:blank');
+    let attached = false;
+    try {
+      await wc.debugger.attach('1.3');
+      attached = true;
+      await wc.debugger.sendCommand('Page.enable');
+      await wc.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: MF_HOOK_SOURCE });
+    } catch {
+      // sem CDP o hook pode perder o momento das chaves; tentamos mesmo assim
+    }
+    try {
+      await win.loadURL(MANGAFIRE_ORIGIN + '/');
+      const keys = await wc.executeJavaScript(mfSignSource(match[0]), true);
+      if (!keys || !keys.prefix || !keys.hmac || !keys.aes) {
+        throw new Error('MangaFire: extracao de chaves incompleta');
+      }
+      return keys;
+    } finally {
+      if (attached) {
+        try {
+          await wc.debugger.detach();
+        } catch {
+          // detach pode falhar se a janela já fechou
+        }
+      }
+    }
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+
+ipcMain.handle('mangafire-keys', async (event, opts) => {
+  if (!isTrustedSender(event)) return null;
+  const force = !!(opts && opts.force);
+  if (mangaFireKeys && !force) return mangaFireKeys;
+  if (mangaFireKeysPromise) return mangaFireKeysPromise;
+  mangaFireKeysPromise = (async () => {
+    try {
+      mangaFireKeys = await extractMangaFireKeys();
+      return mangaFireKeys;
+    } finally {
+      mangaFireKeysPromise = null;
+    }
+  })();
+  return mangaFireKeysPromise;
 });
 
 // ── IPC: Backup ──────────────────────────────────────────────────────────────

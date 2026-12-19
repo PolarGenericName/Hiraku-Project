@@ -241,7 +241,10 @@ export const KEIYOUSHI_ENTRIES: KeiyoushiEntry[] = [
     "mangaDetailsSelectorStatus": ".lbl:contains(Status) + span",
     "mangaDetailsSelectorDescription": ".ink-det-desc",
     "mangaDetailsSelectorThumbnail": ".ink-det-cover img",
-    "mangaDetailsSelectorGenre": ".ink-det-genres .ink-genre-pill"
+    "mangaDetailsSelectorGenre": ".ink-det-genres .ink-genre-pill",
+    "extraHosts": [
+      "noveltraduz.com"
+    ]
   },
   {
     "id": "keiyoushi-pt-mangalivreto",
@@ -329,7 +332,9 @@ export const KEIYOUSHI_ENTRIES: KeiyoushiEntry[] = [
     "theme": "madara",
     "noAjax": true,
     "chapterDateFormat": "dd/MM/yyyy",
-    "imageObfuscation": "content-node-xor",
+    "chapterListSelector": ".c-manga-chapter",
+    "chapterDateSelector": ".chapter-release-date",
+    "imageObfuscation": "py-rc4",
     "archiveSelector": ".manga-item",
     "archiveUrlSelector": "h3.manga-title a",
     "supportsPostId": false,
@@ -355,6 +360,7 @@ export const KEIYOUSHI_ENTRIES: KeiyoushiEntry[] = [
     "nsfw": true,
     "icon": "https://cdn.jsdelivr.net/gh/keiyoushi/extensions-source@main/lib-multisrc/madara/res/mipmap-xhdpi/ic_launcher.png",
     "theme": "madara",
+    "noAjax": true,
     "chapterMode": "MangaAjax",
     "chapterDateFormat": "dd 'de' MMMM 'de' yyyy"
   },

@@ -916,6 +916,8 @@ async function startServer() {
   }
 
   // GET /api/ext?url=...&hdr=... — páginas HTML/JSON das fontes portadas
+  // &bin=1: devolve o corpo cru em base64 ({status, enc, b64}) para respostas
+  // binárias (ex.: API da MangaFire com header x-enc criptografado em AES-GCM).
   app.get("/api/ext", wrap(async (req, res) => {
     setCorsHeaders(req, res);
     const check = validateExtUrl(req.query.url);
@@ -926,9 +928,10 @@ async function startServer() {
     const { url } = check;
     const xhr = req.query.xhr === "1";
     const useH2 = req.query.h2 === "1";
+    const wantBin = req.query.bin === "1";
     const extraHeaders = sanitizeExtHeaders(parseExtHdrParam(req.query.hdr));
     // Resposta varia com headers (rsc, cookie, …) — não serve do cache genérico
-    const cacheable = Object.keys(extraHeaders).length === 0;
+    const cacheable = !wantBin && Object.keys(extraHeaders).length === 0;
     const cacheKey = `ext:${url}`;
     if (cacheable) {
       const cached = cache.get(cacheKey);
@@ -939,7 +942,7 @@ async function startServer() {
     }
 
     try {
-      const data = await withExtLimit(url.hostname, async () => {
+      const data = (await withExtLimit(url.hostname, async () => {
         const response = useH2
           ? await fetchExtH2(
               url,
@@ -948,6 +951,23 @@ async function startServer() {
             )
           : await fetchExt(url, (target) => extTextInit(target, xhr, extraHeaders));
         const contentType = response.headers.get("content-type") || "";
+
+        if (wantBin) {
+          const buf = Buffer.from(await response.arrayBuffer());
+          if (buf.length > MAX_EXT_TEXT_SIZE) {
+            return { status: 413, contentType: "application/json", body: JSON.stringify({ error: "Response too large" }), bin: false as const };
+          }
+          return {
+            status: response.status,
+            contentType: "application/json",
+            body: "",
+            bin: true as const,
+            enc: response.headers.get("x-enc")?.toLowerCase() === "1" ? 1 : 0,
+            b64: buf.toString("base64"),
+            setCookie: extResponseMeta(response).setCookie,
+          };
+        }
+
         const body = await response.text();
         const meta = extResponseMeta(response);
         if (body.length > MAX_EXT_TEXT_SIZE) {
@@ -967,7 +987,25 @@ async function startServer() {
           body,
           ...meta,
         };
-      });
+      })) as {
+        status: number;
+        contentType: string;
+        body: string;
+        bin?: boolean;
+        enc?: number;
+        b64?: string;
+        setCookie?: string;
+      };
+
+      if (data.bin) {
+        if (!guardResponse(res)) return;
+        res.status(data.status);
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        if (data.setCookie) res.setHeader("X-Ext-Set-Cookie", data.setCookie);
+        res.json({ status: data.status, enc: data.enc ?? 0, b64: data.b64 ?? "" });
+        return;
+      }
 
       if (cacheable && data.status >= 200 && data.status < 400) {
         cache.set(cacheKey, { data, expires: Date.now() + 30_000 });

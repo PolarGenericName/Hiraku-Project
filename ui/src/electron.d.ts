@@ -31,14 +31,25 @@ interface MiniPayload {
 
 /** Comando do mini-player para a janela principal. */
 interface MiniCommand {
-  type: 'play' | 'pause' | 'seek' | 'time' | 'restore';
+  type: 'play' | 'pause' | 'seek' | 'time' | 'restore' | 'volume';
   time?: number;
+  volume?: number;
+  muted?: boolean;
 }
 
 /** Estado da janela principal para o mini-player. */
 interface MiniState {
-  type: 'pause' | 'sync' | 'seek';
-  time: number;
+  type: 'pause' | 'sync' | 'seek' | 'volume';
+  time?: number;
+  volume?: number;
+  muted?: boolean;
+}
+
+/** Material de assinatura da API da MangaFire (chaves em hexadecimal). */
+interface MangaFireKeys {
+  prefix: string;
+  hmac: string;
+  aes: string;
 }
 
 interface ElectronAPI {
@@ -47,6 +58,8 @@ interface ElectronAPI {
   close: () => Promise<void>;
   isMaximized: () => Promise<boolean>;
   onStateChanged: (callback: (state: string) => void) => () => void;
+  /** Zoom da tela (webFrame); aplica o nível salvo de zoom do app */
+  setZoomFactor?: (factor: number) => void;
   setActivity: (activity: DiscordActivity) => Promise<boolean>;
   clearActivity: () => Promise<boolean>;
   /** Liga/desliga a presença no Discord (Configurações) */
@@ -84,6 +97,8 @@ interface ElectronAPI {
   closeMini?: () => Promise<void>;
   /** Mini-player → janela principal: comando de reprodução. */
   sendMiniCommand?: (cmd: MiniCommand) => void;
+  /** Chaves de assinatura da MangaFire (prefixo + HMAC + AES-GCM em hex) */
+  mangaFireKeys?: (opts?: { force?: boolean }) => Promise<MangaFireKeys | null>;
   /** Janela principal escuta os comandos do mini-player. */
   onMiniCommand?: (callback: (cmd: MiniCommand) => void) => () => void;
   /** Janela principal → mini-player: estado da reprodução. */

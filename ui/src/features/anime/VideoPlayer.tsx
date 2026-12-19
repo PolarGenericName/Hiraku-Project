@@ -55,6 +55,8 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [miniOpen, setMiniOpen] = useState(false);
   const lastMiniSync = useRef(0);
+  // Evita loop de volume: aplica o valor remoto sem reenviá-lo
+  const remoteVolume = useRef(false);
   const [showControls, setShowControls] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
   const [showLanguages, setShowLanguages] = useState(false);
@@ -422,6 +424,15 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
       }
       if (cmd.type === 'play' || cmd.type === 'pause') {
         video.pause();
+      } else if (cmd.type === 'volume' && typeof cmd.volume === 'number') {
+        const nextMuted = cmd.muted === true;
+        if (video.volume !== cmd.volume || video.muted !== nextMuted) {
+          remoteVolume.current = true;
+          video.volume = cmd.volume;
+          video.muted = nextMuted;
+        }
+        setVolume(cmd.volume);
+        setIsMuted(nextMuted || cmd.volume === 0);
       } else if (typeof cmd.time === 'number') {
         if (cmd.type === 'seek' || video.paused) video.currentTime = cmd.time;
       }
@@ -447,13 +458,24 @@ export default function VideoPlayer({ stream, animeId, animeTitle, animeCover, a
     };
     const onPlay = () => api.sendPlayerState?.({ type: 'pause', time: video.currentTime });
     const onPause = () => api.sendPlayerState?.({ type: 'sync', time: video.currentTime });
+    const onVolumeChange = () => {
+      if (remoteVolume.current) {
+        remoteVolume.current = false;
+        return;
+      }
+      api.sendPlayerState?.({ type: 'volume', volume: video.volume, muted: video.muted });
+    };
+    // o mini abre já com o volume do player principal
+    api.sendPlayerState?.({ type: 'volume', volume: video.volume, muted: video.muted });
     video.addEventListener('timeupdate', onTime);
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
+    video.addEventListener('volumechange', onVolumeChange);
     return () => {
       video.removeEventListener('timeupdate', onTime);
       video.removeEventListener('play', onPlay);
       video.removeEventListener('pause', onPause);
+      video.removeEventListener('volumechange', onVolumeChange);
     };
   }, [miniOpen]);
 

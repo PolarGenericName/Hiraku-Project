@@ -44,6 +44,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openMini: (payload) => ipcRenderer.invoke('mini-open', payload),
   closeMini: () => ipcRenderer.invoke('mini-close'),
   sendMiniCommand: (cmd) => ipcRenderer.send('mini-command', cmd),
+  /** Chaves de assinatura da MangaFire (janela oculta, cacheada no main) */
+  mangaFireKeys: (opts) => ipcRenderer.invoke('mangafire-keys', opts),
   onMiniCommand: (callback) => on('mini-command', callback),
   sendPlayerState: (state) => ipcRenderer.send('player-state', state),
   onPlayerState: (callback) => on('player-state', callback),
@@ -52,4 +54,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Criptografia local (safeStorage do SO) — usado pelo tracker store
   secureEncrypt: (text) => ipcRenderer.sendSync('data-encrypt', text),
   secureDecrypt: (text) => ipcRenderer.sendSync('data-decrypt', text),
+
+  // Zoom da tela (webFrame; fallback CSS se o preload não expuser webFrame)
+  setZoomFactor: (factor) => {
+    try {
+      const { webFrame } = require('electron');
+      if (webFrame && typeof webFrame.setZoomFactor === 'function') {
+        webFrame.setZoomFactor(factor);
+        return;
+      }
+    } catch {
+      // tenta o fallback abaixo
+    }
+    try {
+      document.documentElement.style.zoom = String(factor);
+    } catch {
+      // sem zoom disponível (ambiente restrito)
+    }
+  },
 });

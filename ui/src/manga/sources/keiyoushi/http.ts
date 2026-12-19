@@ -281,6 +281,57 @@ export async function extGet(url: string, options: ExtOptions = {}): Promise<str
   return withChallengeRetry(url, true, async () => (await runExtGet(url, options)).text);
 }
 
+/** Resposta binária do proxy (modo &bin=1): status + corpo cru em bytes. */
+export interface ExtBinResult {
+  status: number;
+  /** true quando o site marcou a resposta com header x-enc (corpo criptografado). */
+  encrypted: boolean;
+  bytes: Uint8Array;
+  cookies: string;
+}
+
+function b64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * GET de corpo binário pelo proxy (&bin=1). Usado quando o site devolve bytes
+ * que não sobrevivem a uma decodificação de texto (ex.: API da MangaFire com
+ * resposta em AES-GCM + deflate). Não passa por withChallengeRetry: o chamador
+ * trata status de erro (403 key_retired etc).
+ */
+export async function extGetBin(url: string, options: ExtOptions = {}): Promise<ExtBinResult> {
+  const query = `${getQuery(url, { ...options, headers: withVerifiedCookies(url, options.headers) })}&bin=1`;
+  let response: Response;
+  try {
+    response = await fetch(`${PROXY_BASE}?${query}`, { signal: AbortSignal.timeout(TEXT_TIMEOUT_MS) });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new ExtError('O site demorou para responder.', 'network');
+    }
+    throw new ExtError('Não foi possível conectar ao site.', 'network');
+  }
+  let env: { status?: number; enc?: number; b64?: string; error?: string } | null = null;
+  try {
+    env = (await response.json()) as { status?: number; enc?: number; b64?: string; error?: string };
+  } catch {
+    env = null;
+  }
+  if (!env || typeof env.b64 !== 'string') {
+    if (env?.error === 'cloudflare') throw new ExtError('O site pediu verificação (Cloudflare).', 'cloudflare');
+    throw new ExtError('Não foi possível conectar ao site.', 'network');
+  }
+  return {
+    status: typeof env.status === 'number' ? env.status : response.status,
+    encrypted: env.enc === 1,
+    bytes: b64ToBytes(env.b64),
+    cookies: response.headers.get('x-ext-set-cookie') || '',
+  };
+}
+
 /** GET de texto retornando também os cookies setados pelo site. */
 export async function extGetRaw(url: string, options: ExtOptions = {}): Promise<ExtResult> {
   return withChallengeRetry(url, true, () => runExtGet(url, options));

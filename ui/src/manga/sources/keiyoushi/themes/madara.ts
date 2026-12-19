@@ -68,7 +68,7 @@ export interface MadaraConfig {
   /** Hunters Scan: páginas em <canvas class="protected-chapter-canvas"> */
   pagesCanvas?: boolean;
   /** PortalYaoi (antigo): URL de imagem em atributo data-obf (base64 invertido) */
-  imageObfuscation?: 'reverse-b64' | 'content-node-xor';
+  imageObfuscation?: 'reverse-b64' | 'content-node-xor' | 'py-rc4';
   /** Site redireciona para wp-login.php em conteúdo restrito */
   loginWall?: boolean;
   /** Site usa ?password-protected= nas páginas de capítulo */
@@ -273,6 +273,62 @@ function extractContentNodeKey(doc: Document): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Portal Yaoi (atual): imagens em `data-py-src` = base64(sal(4) + RC4(chave))
+ * com RC4 puro (KSA + PRGA XOR). A chave é sal + os hex `_m0.._m3` declarados
+ * no script inline da página (`_getPKey`).
+ */
+function decryptPySrc(obfuscated: string, key: string): string | null {
+  try {
+    const bytes = base64ToBytes(obfuscated);
+    let raw = '';
+    for (const byte of bytes) raw += String.fromCharCode(byte);
+    if (raw.length <= 4) return null;
+    const salt = raw.slice(0, 4);
+    const data = raw.slice(4);
+    const fullKey = salt + key;
+    const s: number[] = [];
+    for (let i = 0; i < 256; i++) s[i] = i;
+    let j = 0;
+    for (let i = 0; i < 256; i++) {
+      j = (j + s[i] + fullKey.charCodeAt(i % fullKey.length)) & 0xff;
+      const t = s[i];
+      s[i] = s[j];
+      s[j] = t;
+    }
+    let i = 0;
+    j = 0;
+    let out = '';
+    for (let y = 0; y < data.length; y++) {
+      i = (i + 1) & 0xff;
+      j = (j + s[i]) & 0xff;
+      const t = s[i];
+      s[i] = s[j];
+      s[j] = t;
+      const k = s[(s[i] + s[j]) & 0xff];
+      out += String.fromCharCode(data.charCodeAt(y) ^ k);
+    }
+    return out.startsWith('http') ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Extrai `_m0.._m3` (hex) do script inline do Portal Yaoi → chave RC4. */
+function extractPyKey(doc: Document): string | null {
+  const source = Array.from(doc.querySelectorAll('script'))
+    .map((script) => script.textContent || '')
+    .join('\n');
+  const parts = ['', '', '', ''];
+  const re = /_m(\d)\s*=\s*"([0-9a-f]{16})"/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(source))) {
+    const idx = Number(match[1]);
+    if (idx >= 0 && idx < 4) parts[idx] = match[2];
+  }
+  return parts.every((part) => part.length === 16) ? parts.join('') : null;
 }
 
 /** Descriptografa chapter_data do WP Manga Protector (AES-256-CBC + KDF MD5). */
@@ -1024,10 +1080,20 @@ export abstract class MadaraBaseSource implements MangaSource {
 
     const pages: MangaPage[] = [];
     let contentNodeKey: string | null = null;
+    let pyKey: string | null = null;
     for (const el of queryJsoup(doc, this.pageListParseSelector)) {
       const img = selectFirst(el, 'img');
       if (!img) continue;
       let url = imageFromElement(img, base);
+      if (cfg.imageObfuscation === 'py-rc4') {
+        // o src do placeholder é um gif de 1px — a URL real vem decifrada
+        const obf = img.getAttribute('data-py-src');
+        if (obf) {
+          const key = pyKey ?? (pyKey = extractPyKey(doc));
+          const real = key ? decryptPySrc(obf, key) : null;
+          if (real) url = real;
+        }
+      }
       if (!url) continue;
       if (cfg.imageObfuscation === 'reverse-b64') {
         const obf = img.getAttribute('data-obf');

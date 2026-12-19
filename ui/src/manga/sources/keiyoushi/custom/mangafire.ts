@@ -2,12 +2,18 @@
  * MangaFire — port TS da extensão Keiyoushi all/mangafire (Apache 2.0).
  *
  * Fonte: keiyoushi/extensions-source/src/all/mangafire
- * (MangaFire.kt + VrfSigner.kt + Dto.kt)
+ * (MangaFire.kt + VrfSigner.kt + Dto.kt) — API v2.
  *
- * API JSON em mangafire.to com query string assinada pelo VrfSigner:
- *   1) parâmetros ordenados por chave (params "[]" ganham índice [i])
- *   2) path+query (sem "/api") passa por 3 estágios de substituição XOR/T-table
- *   3) base64url do resultado vira o parâmetro "vrf"
+ * A API é assinada: `vrf = <prefix>.<period>.<mac16>`, onde
+ * period = base36(epoch/600) e mac = base64url(HMAC-SHA256(signKey,
+ * `${period}\n<path>?<query>`)) com os primeiros 16 caracteres. As chaves
+ * (prefixo + HMAC + AES-GCM) são derivadas do script polyfill do site e
+ * extraídas pelo processo principal (janela oculta, IPC `mangafire-keys`).
+ *
+ * Respostas podem vir com header `x-enc: 1` (IV de 12 bytes + AES-256-GCM +
+ * deflate raw) — o corpo atravessa o proxy em modo binário (`extGetBin`) e é
+ * decifrado aqui. Em 403 "key_retired" as chaves são renovadas e repete-se
+ * uma vez (mesma estratégia do upstream).
  *
  * Capítulos vêm paginados (limit=200) e podem se repetir entre fontes
  * oficiais/fan — sem preferências de merge, mantemos todos (default do app).
@@ -22,7 +28,7 @@ import type {
   MangasPage,
   MangaSummary,
 } from '../../../types';
-import { extGet, extImage } from '../http';
+import { extGetBin, extImage, ExtError } from '../http';
 import { decodeId, encodeId } from '../themes/madara';
 
 const SITE_BASE = 'https://mangafire.to';
@@ -30,107 +36,100 @@ const LANG_CODE = 'pt-br';
 const PAGE_SIZE = 50;
 const CHAPTER_PAGE_SIZE = 200;
 
-// ── VrfSigner ────────────────────────────────────────────────────────────────
+// ── Assinatura (HMAC periódico de 10 minutos) ────────────────────────────────
 
-interface Stage {
-  table: Uint8Array;
-  key: Uint8Array;
-  iv: number;
+interface MfKeys {
+  prefix: string;
+  hmac: string;
+  aes: string;
 }
 
-function b64(value: string): Uint8Array {
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+let cachedKeys: MfKeys | null = null;
+
+async function getKeys(force = false): Promise<MfKeys> {
+  if (cachedKeys && !force) return cachedKeys;
+  const api = window.electronAPI;
+  if (!api?.mangaFireKeys) {
+    throw new ExtError('MangaFire disponível apenas no app desktop.', 'blocked');
+  }
+  const keys = await api.mangaFireKeys(force ? { force: true } : undefined);
+  if (!keys?.prefix || !keys.hmac || !keys.aes) {
+    throw new ExtError('MangaFire: não foi possível obter as chaves de acesso.', 'network');
+  }
+  cachedKeys = keys;
+  return keys;
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   return bytes;
 }
 
-const SIGN_STAGES: Stage[] = [
-  {
-    table: b64(
-      'yINlmUNho8VYJT+ibTIP+9ESiULpVEtMOoD6U6lRE0R/xwXo/Xp9NrUgC4cw/Lmo33vUyjUE40kUoEWIr/fxfNNcq2s79ShQ5NhNrFnJ4hXPwOu/SuXzIbuTQKGFvfm08E9jvCfqAtoDqvQq3dVWPQFmJjgvkISBeXY3BgANR+yVnjGbcxZ47d6kLNfZPIayTq3/YGySb1KuVZodWp/WGNAO5pfMcpaK53Hhs0allBszaMaxuouOwdxbwgxIw6YunSsXjI05Yi0j9j4eHKfSXR8Ifo/Od+8iamRfCXTyvm7NGRGYdcQ0ywcK/u6RXhrbcCm4t2eCtrDgQVecJGkQ+A==',
-    ),
-    key: b64('0Ec58JOY3uBzJK9m3zqIOpdlF7UFiax9DmA='),
-    iv: 0x5a,
-  },
-  {
-    table: b64(
-      'IUFltCxD3Oc2cwCgkJffthaOg9cgPUb0LgW6H/VtfcF0kc5F25t+aWj6JH9VOhOaY0rAFdUxlDnl5BLNvwEJvQtP5qcw7vdb/K+chnbwnspSHT8mz5lqwz41TezG0hkO06FTjJZhsyNuFLDpD2ZZxQj/QIRcF90zpmQ7Byu483WsQqUE0C342HL+JXngRB6fRzxRyVTaKu83h7UYTJ0QMt6ixFh6S3F8gqkKwrGTL3jHNBsD45UnifK8+RGtishQV2K3rujLKEkiZxpr2dYcudFW4oFsDKhad3CLBvuyTqsCo4B7mL5IKQ1vXo/MOOvq1I1d8ar9X6Ttu5KF4fZgiA==',
-    ),
-    key: b64('AAdjb1iPY8CiDmq9H34tKTBF8a3oDQ=='),
-    iv: 0x35,
-  },
-  {
-    table: b64(
-      'NQHlu1/wVO5EmkwQymF810qqY2xG1k2obcas4Z9mCsPEIFl9pRIjFxbJ7ybMHbBckT5Ton85E0FOeHezbh/mjlEYpmpnlXOS8dgrqeq2KfxImTh1YK9y0PeMNhzA1OQzSY9brYOJq/l2QnE/hwOeZIhPixVSKIUlDb5vLcH6RWKxkIEMuP0bDwIqQ71AJJaEaMJL7A6YtyIwoRT+L5v4aZzodN/0+3nOGsfblFjgxSfPzVDjNFeNl5P26+kEC/8AHgdrpAbt3hHz3HrRN1Y6e+JHgF7ncFWnoF0y3THL1S71WgWGCa6KtSzTCCG58n68nTyj2T3Sshk7utqCtMi/ZQ==',
-    ),
-    key: b64('DELOJgPsVaCcblDtTGMdHzM='),
-    iv: 0xba,
-  },
-];
-
-/** Port de VrfSigner.sign — 3 estágios XOR/T-table, saída em base64url. */
-function vrfSign(input: string): string {
-  let data = new TextEncoder().encode(input);
-  for (const { table, key, iv } of SIGN_STAGES) {
-    const out = new Uint8Array(data.length);
-    let prev = iv;
-    for (let i = 0; i < data.length; i++) {
-      prev = table[(data[i] ^ key[i % key.length] ^ prev) & 0xff] & 0xff;
-      out[i] = prev;
-    }
-    data = out;
-  }
-  let binary = '';
-  for (const byte of data) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+function base64url(bytes: Uint8Array): string {
+  let bin = '';
+  for (const byte of bytes) bin += String.fromCharCode(byte);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-/**
- * Port do interceptor VrfSigner: monta a query ordenada por chave,
- * renomeia "[]" para "[i]" na string assinada e anexa o "vrf".
- */
-function apiUrl(path: string, params: Record<string, string | string[]> = {}): string {
+/** Monta a URL assinada: query ordenada por chave + parâmetro `vrf`. */
+async function signedUrl(
+  path: string,
+  params: Record<string, string | string[]>,
+  keys: MfKeys,
+): Promise<string> {
   const flat: [string, string][] = [];
   for (const [key, values] of Object.entries(params)) {
     for (const value of Array.isArray(values) ? values : [values]) flat.push([key, String(value)]);
   }
   flat.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const qs = flat.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&');
+  const target = qs ? `${path}?${qs}` : path;
 
-  let lastKey = '';
-  let index = 0;
-  const signedInput =
-    path.replace(/^\/api/, '') +
-    (flat.length
-      ? '?' +
-        flat
-          .map(([key, value]) => {
-            let newKey = key;
-            if (key.endsWith('[]')) {
-              if (lastKey !== key) index = 0;
-              lastKey = key;
-              newKey = key.replace('[]', `[${index++}]`);
-            }
-            return `${newKey}=${value}`;
-          })
-          .join('&')
-      : '');
-
-  const query = new URLSearchParams();
-  for (const [key, value] of flat) query.append(key, value);
-  query.set('vrf', vrfSign(signedInput));
-  return `${SITE_BASE}${path}?${query}`;
+  // Período de 10 minutos desde o epoch em base 36 (Date.now() é em ms)
+  const period = Math.floor(Date.now() / 600_000).toString(36);
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    hexToBytes(keys.hmac),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const mac = new Uint8Array(
+    await crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(`${period}\n${target}`)),
+  );
+  const vrf = `${keys.prefix}.${period}.${base64url(mac).slice(0, 16)}`;
+  return `${SITE_BASE}${target}${qs ? '&' : '?'}vrf=${encodeURIComponent(vrf)}`;
 }
 
-// ── DTOs ─────────────────────────────────────────────────────────────────────
+/** Decifra resposta `x-enc`: IV de 12 bytes + AES-256-GCM + inflate (deflate raw). */
+async function decryptBody(bytes: Uint8Array, aesHex: string): Promise<string> {
+  if (bytes.length < 29) throw new ExtError('MangaFire: resposta corrompida.', 'parsing');
+  const iv = bytes.slice(0, 12);
+  const data = bytes.slice(12);
+  const key = await crypto.subtle.importKey('raw', hexToBytes(aesHex), { name: 'AES-GCM' }, false, [
+    'decrypt',
+  ]);
+  let plain: Uint8Array;
+  try {
+    plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data));
+  } catch {
+    throw new ExtError('MangaFire: falha ao decodificar a resposta.', 'parsing');
+  }
+  const stream = new Blob([plain]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  const buffer = await new Response(stream).arrayBuffer();
+  return new TextDecoder().decode(buffer);
+}
+
+// ── DTOs (API v2) ────────────────────────────────────────────────────────────
 
 interface ApiMeta {
-  lastPage?: number;
-  hasNext?: boolean;
+  last_page?: number;
+  has_more?: boolean;
 }
 
 interface ApiResponse<T> {
-  items?: T[];
+  data?: T[];
   meta?: ApiMeta;
 }
 
@@ -141,38 +140,40 @@ interface PosterDto {
 }
 
 interface EntityDto {
-  title: string;
+  name: string;
 }
 
 interface MangaDto {
-  hid: string;
+  id: string;
   slug?: string;
   title: string;
   poster?: PosterDto;
 }
 
+interface RatingDto {
+  average?: number;
+  count?: number;
+}
+
 interface MangaDetailsDto extends MangaDto {
   type?: string;
   status?: string;
-  synopsisHtml?: string;
+  synopsis_html?: string;
   authors?: EntityDto[];
   artists?: EntityDto[];
   genres?: EntityDto[];
   themes?: EntityDto[];
   demographics?: EntityDto[];
   year?: number;
-  rating?: number;
-  ratingCount?: number;
-  altTitles?: string[];
-  /** objeto de links do site — pode vir `[]` quando o título não tem nenhum */
-  links?: Record<string, string> | unknown[];
+  rating?: RatingDto;
+  alt_titles?: string[];
 }
 
 interface ChapterDto {
-  id: number;
+  id: string;
   number: number;
   name?: string | null;
-  createdAt?: number;
+  created_at?: number;
   type?: string;
 }
 
@@ -182,24 +183,60 @@ interface PageDto {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-async function apiGet<T>(path: string, params: Record<string, string | string[]> = {}): Promise<T> {
-  const text = await extGet(apiUrl(path, params), { xhr: true });
-  return JSON.parse(text) as T;
+async function apiGet<T>(
+  path: string,
+  params: Record<string, string | string[]> = {},
+): Promise<T> {
+  let force = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const keys = await getKeys(force);
+    const url = await signedUrl(path, params, keys);
+    const res = await extGetBin(url, { xhr: true });
+
+    let text = '';
+    try {
+      text = res.encrypted ? await decryptBody(res.bytes, keys.aes) : new TextDecoder().decode(res.bytes);
+    } catch (err) {
+      if (err instanceof ExtError) throw err;
+    }
+
+    if (res.status >= 400) {
+      // Chave aposente do rebuild diário do site: renova e tenta de novo
+      if (res.status === 403 && text.includes('key_retired') && !force) {
+        force = true;
+        continue;
+      }
+      throw new ExtError(
+        res.status === 403
+          ? 'MangaFire recusou a requisição.'
+          : `MangaFire: o site respondeu ${res.status}.`,
+        'http',
+        res.status,
+      );
+    }
+
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new ExtError('MangaFire: resposta inválida do site.', 'parsing');
+    }
+  }
+  throw new ExtError('MangaFire: falha ao autenticar no site.', 'network');
 }
 
-/** Poster do maior tamanho disponível (port de toSManga.thumbnail_url). */
+/** Poster do maior tamanho disponível. */
 function posterUrl(poster?: PosterDto): string | undefined {
   const url = poster?.large || poster?.medium || poster?.small;
   return url ? extImage(url) : undefined;
 }
 
-/** HTML do synopsis → texto simples (port de toMarkdown, simplificado). */
+/** HTML do sinopse → texto simples. */
 function htmlToText(html?: string): string | undefined {
   if (!html) return undefined;
   const text = html
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
+    .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
@@ -208,6 +245,7 @@ function htmlToText(html?: string): string | undefined {
     .replace(/&#039;|&apos;/g, "'")
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
+    .replace(/[ \t]{2,}/g, ' ')
     .trim();
   return text || undefined;
 }
@@ -229,28 +267,28 @@ function mapStatus(status?: string): MangaStatus {
 
 function toSummary(manga: MangaDto): MangaSummary {
   return {
-    id: encodeId(manga.hid),
+    id: encodeId(manga.id),
     title: manga.title,
     coverUrl: posterUrl(manga.poster),
   };
 }
 
 function parseList(payload: ApiResponse<MangaDto>): MangasPage {
-  const items = payload.items ?? [];
+  const items = payload.data ?? [];
   const seen = new Set<string>();
   return {
     mangas: items
       .filter((manga) => {
-        if (!manga?.hid || seen.has(manga.hid)) return false;
-        seen.add(manga.hid);
+        if (!manga?.id || seen.has(manga.id)) return false;
+        seen.add(manga.id);
         return true;
       })
       .map(toSummary),
-    hasNextPage: payload.meta?.hasNext ?? false,
+    hasNextPage: payload.meta?.has_more ?? false,
   };
 }
 
-/** Port de ChapterDto.toSChapter — número e título do capítulo. */
+/** Número e título do capítulo (mesmo formato do upstream: "Ch. 12 - nome"). */
 function toChapter(chapter: ChapterDto, mangaId: string): Chapter {
   const number = Number.isFinite(chapter.number) ? chapter.number : 0;
   const short = String(chapter.number).replace(/\.0$/, '');
@@ -262,7 +300,7 @@ function toChapter(chapter: ChapterDto, mangaId: string): Chapter {
     number,
     title,
     scanlator: chapter.type,
-    uploadedAt: chapter.createdAt ? chapter.createdAt * 1000 : undefined,
+    uploadedAt: chapter.created_at ? chapter.created_at * 1000 : undefined,
     language: LANG_CODE,
   };
 }
@@ -274,32 +312,34 @@ export function createMangaFireSource(): MangaSource {
   async function fetchAllChapters(hid: string): Promise<ChapterDto[]> {
     const params = {
       language: LANG_CODE,
-      sort: 'number',
       order: 'desc',
-      page: '1',
       limit: String(CHAPTER_PAGE_SIZE),
+      with_total: '1',
     };
-    const first = await apiGet<ApiResponse<ChapterDto>>(`/api/titles/${hid}/chapters`, params);
-    const all = [...(first.items ?? [])];
-    const lastPage = first.meta?.lastPage ?? 1;
+    const first = await apiGet<ApiResponse<ChapterDto>>(`/api/v2/titles/${hid}/chapters`, {
+      ...params,
+      page: '1',
+    });
+    const all = [...(first.data ?? [])];
+    const lastPage = first.meta?.last_page ?? 1;
     for (let page = 2; page <= lastPage && page <= 20; page++) {
-      const next = await apiGet<ApiResponse<ChapterDto>>(`/api/titles/${hid}/chapters`, {
+      const next = await apiGet<ApiResponse<ChapterDto>>(`/api/v2/titles/${hid}/chapters`, {
         ...params,
         page: String(page),
       });
-      all.push(...(next.items ?? []));
+      all.push(...(next.data ?? []));
     }
     return all;
   }
 
   async function fetchDetails(hid: string): Promise<MangaDetailsDto | null> {
-    const payload = await apiGet<{ data?: MangaDetailsDto }>(`/api/titles/${hid}`);
+    const payload = await apiGet<{ data?: MangaDetailsDto }>(`/api/v2/titles/${hid}`);
     const data = payload.data;
-    return data && data.hid ? data : null;
+    return data && data.id ? data : null;
   }
 
   async function listByOrder(order: string, page: number): Promise<MangasPage> {
-    const payload = await apiGet<ApiResponse<MangaDto>>('/api/titles', {
+    const payload = await apiGet<ApiResponse<MangaDto>>('/api/v2/titles', {
       [`order[${order}]`]: 'desc',
       'languages[]': LANG_CODE,
       page: String(page),
@@ -327,7 +367,7 @@ export function createMangaFireSource(): MangaSource {
 
     async search(page: number, query: string): Promise<MangasPage> {
       const keyword = query.trim();
-      const payload = await apiGet<ApiResponse<MangaDto>>('/api/titles', {
+      const payload = await apiGet<ApiResponse<MangaDto>>('/api/v2/titles', {
         ...(keyword ? { keyword } : {}),
         'languages[]': LANG_CODE,
         page: String(page),
@@ -343,25 +383,25 @@ export function createMangaFireSource(): MangaSource {
 
       const genres = [
         ...(data.type ? [data.type.charAt(0).toUpperCase() + data.type.slice(1)] : []),
-        ...(data.genres ?? []).map((genre) => genre.title),
-        ...(data.demographics ?? []).map((demographic) => demographic.title),
-        ...(data.themes ?? []).map((theme) => theme.title),
+        ...(data.genres ?? []).map((genre) => genre.name),
+        ...(data.demographics ?? []).map((demographic) => demographic.name),
+        ...(data.themes ?? []).map((theme) => theme.name),
       ];
 
       const info: string[] = [];
       if (data.year) info.push(`Ano: ${data.year}`);
-      if (data.rating && (data.ratingCount ?? 0) > 0) {
-        info.push(`Nota: ${data.rating.toFixed(1)} (${data.ratingCount} votos)`);
+      if (data.rating?.average && (data.rating.count ?? 0) > 0) {
+        info.push(`Nota: ${data.rating.average.toFixed(1)} (${data.rating.count} votos)`);
       }
-      if (data.altTitles?.length) info.push(`Títulos alternativos: ${data.altTitles.join(', ')}`);
-      const synopsis = htmlToText(data.synopsisHtml);
+      if (data.alt_titles?.length) info.push(`Títulos alternativos: ${data.alt_titles.join(', ')}`);
+      const synopsis = htmlToText(data.synopsis_html);
       const description = [synopsis, info.join('\n')].filter(Boolean).join('\n\n');
 
       return {
         ...toSummary(data),
         description: description || undefined,
-        authors: (data.authors ?? []).map((author) => author.title),
-        artists: (data.artists ?? []).map((artist) => artist.title),
+        authors: (data.authors ?? []).map((author) => author.name),
+        artists: (data.artists ?? []).map((artist) => artist.name),
         genres,
         tags: genres,
         status: mapStatus(data.status),
@@ -377,12 +417,14 @@ export function createMangaFireSource(): MangaSource {
 
     async getPages(chapterId: string): Promise<MangaPage[]> {
       const rawId = decodeId(chapterId);
-      const payload = await apiGet<{ data?: { pages?: PageDto[] } }>(`/api/chapters/${rawId}`);
-      const pages = payload.data?.pages ?? [];
-      return pages.map((page, index) => ({
-        index,
-        imageUrl: page.url.startsWith('http') ? extImage(page.url) : page.url,
-      }));
+      const payload = await apiGet<{ data?: { pages?: { items?: PageDto[] } } }>(
+        `/api/v2/chapters/${rawId}`,
+      );
+      const pages = payload.data?.pages?.items ?? [];
+      return pages.map((page, index) => {
+        const url = page.url.startsWith('http') ? page.url : `${SITE_BASE}${page.url}`;
+        return { index, imageUrl: extImage(url) };
+      });
     },
   };
 }

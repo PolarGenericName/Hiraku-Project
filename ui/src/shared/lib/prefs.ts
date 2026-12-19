@@ -219,3 +219,34 @@ export function isMangaLocation(location: string): boolean {
   if (ANIME_ROUTES.includes(location) || location.startsWith('/anime/')) return false;
   return getAppMode() === 'manga';
 }
+
+// ── Zoom da tela ─────────────────────────────────────────────────────────────
+// Em monitores grandes (16:9 grande até 21:9) o app fica minúsculo — o zoom
+// escala a interface inteira (webFrame no Electron). Atalhos: Ctrl+= / Ctrl+-.
+const ZOOM_KEY = 'hiraku-zoom';
+export const ZOOM_EVENT = 'hiraku-zoom-change';
+export const ZOOM_LEVELS = [0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+
+export function getAppZoom(): number {
+  try {
+    const n = Number(localStorage.getItem(ZOOM_KEY));
+    return ZOOM_LEVELS.includes(n) ? n : 1;
+  } catch {
+    return 1;
+  }
+}
+
+export function setAppZoom(level: number): void {
+  const value = ZOOM_LEVELS.includes(level) ? level : 1;
+  try {
+    localStorage.setItem(ZOOM_KEY, String(value));
+  } catch {
+    // storage indisponível
+  }
+  window.dispatchEvent(new Event(ZOOM_EVENT));
+}
+
+/** Aplica o zoom salvo na janela atual (no-browser é no-op). */
+export function applyAppZoom(): void {
+  window.electronAPI?.setZoomFactor?.(getAppZoom());
+}

@@ -40,6 +40,7 @@ export default function MiniPlayer() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const lastSent = useRef(0);
   const remoteSeek = useRef(false);
+  const remoteVolume = useRef(false);
   const hideTimer = useRef<number | null>(null);
 
   const [playing, setPlaying] = useState(false);
@@ -76,7 +77,7 @@ export default function MiniPlayer() {
     };
     video.addEventListener('loadedmetadata', onLoaded);
 
-    const send = (cmd: { type: 'play' | 'pause' | 'seek' | 'time'; time?: number }) =>
+    const send = (cmd: { type: 'play' | 'pause' | 'seek' | 'time' | 'volume'; time?: number; volume?: number; muted?: boolean }) =>
       api?.sendMiniCommand?.(cmd);
     const onPlay = () => {
       setPlaying(true);
@@ -104,6 +105,11 @@ export default function MiniPlayer() {
     const onVolume = () => {
       setMuted(video.muted);
       setVolume(video.volume);
+      if (remoteVolume.current) {
+        remoteVolume.current = false;
+        return;
+      }
+      send({ type: 'volume', volume: video.volume, muted: video.muted });
     };
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
@@ -119,6 +125,13 @@ export default function MiniPlayer() {
         if (typeof state.time === 'number' && Math.abs(video.currentTime - state.time) > 1.5) {
           remoteSeek.current = true;
           video.currentTime = state.time;
+        }
+      } else if (state.type === 'volume' && typeof state.volume === 'number') {
+        const nextMuted = state.muted === true;
+        if (video.volume !== state.volume || video.muted !== nextMuted) {
+          remoteVolume.current = true;
+          video.volume = state.volume;
+          video.muted = nextMuted;
         }
       }
     });
