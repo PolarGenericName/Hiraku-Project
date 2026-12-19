@@ -492,7 +492,7 @@ export default function LibraryPage() {
   }
 
   return (
-    <div className="px-6 py-8">
+    <div className="max-w-7xl wide:max-w-[1600px] mx-auto px-6 py-8">
       <div className="flex items-center justify-between gap-4 mb-6 flex-wrap">
         <div className="flex items-baseline gap-3">
           <h1 className="text-2xl font-bold text-white">Biblioteca</h1>

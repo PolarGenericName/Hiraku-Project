@@ -6,6 +6,11 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Telas ultrawide (aspecto 2:1 ou mais, todo 21:9 e 32:9): so aqui o conteudo
+   e contido em 1600px centralizado. Monitores 16:9/16:10 (abaixo de 2:1) mantem
+   o layout full-bleed de sempre, com os fades das bordas. */
+@custom-variant wide (@media (min-aspect-ratio: 2/1));
+
 @theme inline {
   --font-sans: 'Roboto', sans-serif;
   --font-display: 'Special Gothic Expanded One', sans-serif;

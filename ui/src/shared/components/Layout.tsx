@@ -159,7 +159,7 @@ export default function Layout({ children }: LayoutProps) {
             : "bg-gradient-to-b from-black/80 to-transparent"
         }`}
       >
-        <div className="max-w-[1600px] mx-auto px-6 h-20 flex items-center justify-between">
+        <div className="max-w-7xl wide:max-w-[1600px] mx-auto px-6 h-20 flex items-center justify-between">
           <div className="flex items-center gap-6 min-w-0">
             <Link
               href={isManga ? "/manga" : "/"}
@@ -338,11 +338,12 @@ export default function Layout({ children }: LayoutProps) {
       {/* Header fade effect */}
       <div className={`fixed left-0 right-0 h-16 bg-gradient-to-b from-black to-transparent z-40 pointer-events-none ${isElectron ? 'top-28' : 'top-20'}`} />
 
-      {/* Container de conteúdo: em telas largas (até 21:9) o app é contido em
-          1600px centralizados para os grids não virarem cards gigantes. O
-          reader e o player usam posicionamento fixed e ficam de fora. */}
+      {/* Container de conteúdo: só em telas wide (≥1800px, até 21:9) o app é
+          contido em 1600px centralizados para os grids não virarem cards
+          gigantes; em monitores normais o layout segue full-bleed como sempre.
+          Reader e player usam posicionamento fixed e ficam de fora. */}
       <main
-        className={`w-full max-w-[1600px] mx-auto ${isElectron ? 'pt-28' : 'pt-20'}`}
+        className={`w-full mx-auto wide:max-w-[1600px] ${isElectron ? 'pt-28' : 'pt-20'}`}
       >
         {children}
       </main>
