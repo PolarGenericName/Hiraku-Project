@@ -21,6 +21,26 @@ files:
   - node_modules/**/*
   - package.json
   - assets/logo.png
+  # Intermediários do MSVC/node-gyp: contêm caminhos da máquina
+  # (C:\Users\...) e nunca rodam em runtime. O build nativo do
+  # register-scheme também sai: no Electron o discord-rpc usa
+  # app.setAsDefaultProtocolClient e jamais carrega esse fallback.
+  - '!**/register-scheme/build/**'
+  - '!**/node-addon-api/src/Release/**'
+  - '!**/*.vcxproj'
+  - '!**/*.vcxproj.filters'
+  - '!**/*.filters'
+  - '!**/*.tlog'
+  - '!**/*.tlog/**'
+  - '!**/*.lastbuildstate'
+  - '!**/*.recipe'
+  - '!**/*.sln'
+  - '!**/*.lib'
+  - '!**/*.exp'
+  - '!**/*.iobj'
+  - '!**/*.ipdb'
+  - '!**/*.pdb'
+  - '!**/*.obj'
 
 extraResources:
   - from: assets/logo.png
